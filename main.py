@@ -6,7 +6,9 @@ print("\n" * 10)
 import truststore
 truststore.inject_into_ssl()
 
+import json
 import streamlit as st
+import streamlit.components.v1 as components
 from sleeper_wrapper import League
 import pandas as pd
 from urllib.parse import quote_plus
@@ -219,6 +221,39 @@ if not mock_picks.empty:
             columns=["year", "round", "pick_in_round", "original_owner", "traded"]
         ).to_html(escape=False, index=False),
         unsafe_allow_html=True,
+    )
+
+    # Plain-text copy button: tab-separated rows, no headers, no highlights column.
+    copy_text = (
+        draft_board_2027.drop(
+            columns=["year", "round", "pick_in_round", "original_owner", "traded", "youtube_highlights"]
+        )
+        .fillna("")
+        .to_csv(sep="\t", header=False, index=False, lineterminator="\n")
+    )
+    components.html(
+        f"""
+        <button id="copy-btn" style="padding:6px 12px;cursor:pointer;">Copy text</button>
+        <script>
+        const text = {json.dumps(copy_text)};
+        const btn = document.getElementById("copy-btn");
+        btn.addEventListener("click", async () => {{
+            try {{
+                await navigator.clipboard.writeText(text);
+            }} catch (e) {{
+                const ta = document.createElement("textarea");
+                ta.value = text;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand("copy");
+                ta.remove();
+            }}
+            btn.textContent = "Copied!";
+            setTimeout(() => btn.textContent = "Copy text", 1500);
+        }});
+        </script>
+        """,
+        height=45,
     )
 
     # Pivot to show picks by current_owner
