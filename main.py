@@ -212,6 +212,8 @@ if not mock_picks.empty:
     )
 
     st.subheader("2027 Draft Board")
+    mock_row = mock_drafts[mock_drafts["mock_id"] == most_recent_mock_id].iloc[-1]
+    st.markdown(f"Mock draft used: [{mock_row['title']}]({mock_row['url']})")
     st.markdown(
         draft_board_2027.drop(
             columns=["year", "round", "pick_in_round", "original_owner", "traded"]
