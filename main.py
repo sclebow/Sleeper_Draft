@@ -13,14 +13,13 @@ from sleeper_wrapper import League
 import pandas as pd
 from urllib.parse import quote_plus
 
+from league_config import DEFAULT_LEAGUE_ID
 from mock_draft_scraper import scrape_dynasty_nerds
 
 st.set_page_config(
     page_title="Sleeper Draft Board",
     layout="wide",
 )
-
-DEFAULT_LEAGUE_ID = "1312558939023364096"
 
 @st.cache_data(ttl=21600) # Cache league data for 6 hours
 def get_data(league_id):
