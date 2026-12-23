@@ -1,6 +1,6 @@
 import unittest
 
-from lineup import optimal_starters, suggest_lineup
+from lineup import optimal_starters, suggest_free_agents, suggest_lineup
 from season_analysis import (
     best_lookbacks,
     completed_weeks,
@@ -112,6 +112,44 @@ class PointsAllowedTests(unittest.TestCase):
         schedule = [{"week": 1, "home": "BUF", "away": "KC", "status": "complete"}]
         with self.assertRaisesRegex(ValueError, "KC in week 1"):
             points_allowed(schedule, {1: {"runner": ("BUF", 8)}}, PLAYERS, "FLEX")
+
+
+class FreeAgentTests(unittest.TestCase):
+    def test_rank_unowned_players_by_adjusted_points_in_each_eligible_slot(self):
+        players = {
+            "runner": {"name": "Runner", "positions": ["RB"], "team": "LV"},
+            "other": {"name": "Other", "positions": ["RB"], "team": "TEN"},
+            "passer": {"name": "Passer", "positions": ["QB"], "team": "TEN"},
+            "edge": {"name": "Edge", "positions": ["DL", "LB"], "team": "LV"},
+        }
+        rosters = [{"players": ["owned"], "reserve": ["ir"]}, {"players": None, "taxi": ["rookie"]}]
+        scores = {
+            "runner": ("TEN", 10), "other": ("LV", 12), "passer": ("LV", 30), "edge": ("TEN", 9)
+        }
+        for pid in ("owned", "ir", "rookie", "out", "bye", "locked"):
+            players[pid] = {"name": pid, "positions": ["RB"], "team": "LV"}
+            scores[pid] = ("TEN", 20)
+        players["out"]["injury"] = "Out"
+        players["bye"]["team"] = "DET"
+        players["locked"]["team"] = "KC"
+        schedule = [
+            {"week": 1, "home": "LV", "away": "TEN", "status": "complete"},
+            {"week": 2, "home": "KC", "away": "BUF", "status": "in_progress"},
+            {"week": 2, "home": "LV", "away": "TEN", "status": "pre_game"},
+        ]
+        slots = ["RB", "RB", "TE", "FLEX", "SUPER_FLEX", "IDP_FLEX", "BN"]
+        adds = suggest_free_agents(rosters, players, slots, schedule, 2, {1: scores}, limit=2)
+        self.assertEqual(list(adds), ["RB", "TE", "FLEX", "SUPER_FLEX", "IDP_FLEX"])
+        self.assertEqual([row["Player"] for row in adds["RB"]], ["Runner", "Other"])
+        self.assertEqual(adds["RB"][0]["Opponent"], "TEN")
+        self.assertEqual(adds["FLEX"], adds["RB"])
+        self.assertEqual([row["Player"] for row in adds["SUPER_FLEX"]], ["Passer", "Runner"])
+        self.assertEqual([row["Player"] for row in adds["IDP_FLEX"]], ["Edge"])
+        self.assertEqual(adds["TE"], [])
+
+    def test_missing_rosters_cannot_turn_every_player_into_a_free_agent(self):
+        with self.assertRaisesRegex(ValueError, "no league rosters"):
+            suggest_free_agents([], {}, ["RB"], [], 2, {}, limit=5)
 
 
 class LineupTests(unittest.TestCase):

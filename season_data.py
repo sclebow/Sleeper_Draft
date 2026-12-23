@@ -3,7 +3,16 @@
 import requests
 import streamlit as st
 
-from top_scorers import TIMEOUT, fetch_league, fetch_matchups, fetch_nfl_state, fetch_players, week_points
+from season_analysis import completed_weeks
+from top_scorers import (
+    TIMEOUT,
+    current_nfl_week,
+    fetch_league,
+    fetch_matchups,
+    fetch_nfl_state,
+    fetch_players,
+    week_points,
+)
 
 SLEEPER = "https://api.sleeper.com"
 CACHE_TTL = 3600
@@ -57,6 +66,27 @@ def get_schedule(season):
     ):
         raise ValueError(f"Sleeper did not return a valid regular-season schedule for {season}.")
     return games
+
+
+def projection_week(league):
+    """Use the same current week and completed history on both suggestion pages."""
+    season = league["season"]
+    state = get_nfl_state()
+    if state["season_type"] != "regular" or str(state["season"]) != str(season):
+        st.info("Suggestions are available during the league's NFL regular season.")
+        st.stop()
+    week = current_nfl_week(league, state)
+    st.subheader(f"Week {week} · {season}")
+    schedule = get_schedule(season)
+    games = [game for game in schedule if game["week"] == week]
+    if not games or all(game["status"] == "complete" for game in games):
+        st.info("No games remain this week.")
+        st.stop()
+    weeks = [w for w in completed_weeks(schedule) if w < week]
+    if not weeks:
+        st.info("Suggestions need at least one completed week of scoring.")
+        st.stop()
+    return week, schedule, weeks
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)

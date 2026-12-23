@@ -1,4 +1,4 @@
-"""Current-week estimates and lineup assignment for one Sleeper roster."""
+"""Current-week projections for rostered players and free agents."""
 
 from statistics import mean
 
@@ -58,10 +58,19 @@ def locked_starters(starters, players, games):
     return locked
 
 
-def available_players(roster, players, games):
-    unavailable = set(roster.get("reserve") or []) | set(roster.get("taxi") or [])
-    for pid in roster.get("players") or []:
-        if pid in unavailable or pid not in players:
+def week_games(schedule, week):
+    games = {}
+    for game in schedule:
+        if game["week"] == week:
+            home, away = game["home"], game["away"]
+            games[home] = (away, game["status"])
+            games[away] = (home, game["status"])
+    return games
+
+
+def available_players(player_ids, players, games):
+    for pid in player_ids:
+        if pid not in players:
             continue
         player = players[pid]
         game = games.get(player["team"])
@@ -113,17 +122,49 @@ def project_players(candidates, players, limits, schedule, week, matchups):
     return details
 
 
-def suggest_lineup(roster, players, roster_positions, team_count, schedule, week, matchups, starters):
-    games = {}
-    for game in schedule:
-        if game["week"] == week:
-            home, away = game["home"], game["away"]
-            games[home] = (away, game["status"])
-            games[away] = (home, game["status"])
+def player_row(player, games, projection, locked=False):
+    return {
+        "Player": player["name"],
+        "Pos": "/".join(player["positions"]),
+        "Team": player["team"],
+        "Opponent": games[player["team"]][0],
+        "Status": "Locked" if locked else player.get("injury") or "Available",
+        **projection,
+    }
 
+
+def suggest_free_agents(rosters, players, roster_positions, schedule, week, matchups, limit):
+    """Rank unrostered players once, then list them under every eligible league slot."""
+    if not rosters:
+        raise ValueError("Sleeper returned no league rosters. Cannot verify free agents.")
+    owned = {
+        pid for roster in rosters
+        for group in ("players", "starters", "reserve", "taxi")
+        for pid in roster.get(group) or []
+    }
+    games = week_games(schedule, week)
+    candidates = available_players(players.keys() - owned, players, games)
+    limits = starter_limits(roster_positions, len(rosters))
+    details = project_players(candidates, players, limits, schedule, week, matchups)
+    ranked = sorted(details, key=lambda pid: (-details[pid]["Projected"], players[pid]["name"], pid))
+    suggestions = {}
+    for slot in limits:
+        eligible = set(eligible_positions(slot))
+        picks = [pid for pid in ranked if not eligible.isdisjoint(players[pid]["positions"])]
+        suggestions[slot] = [
+            {"Rank": rank, **player_row(players[pid], games, details[pid])}
+            for rank, pid in enumerate(picks[:limit], start=1)
+        ]
+    return suggestions
+
+
+def suggest_lineup(roster, players, roster_positions, team_count, schedule, week, matchups, starters):
+    games = week_games(schedule, week)
     slots = lineup_slots(roster_positions)
     locked = locked_starters(starters, players, games)
-    candidates = available_players(roster, players, games)
+    unavailable = set(roster.get("reserve") or []) | set(roster.get("taxi") or [])
+    active = (pid for pid in roster.get("players") or [] if pid not in unavailable)
+    candidates = available_players(active, players, games)
     limits = starter_limits(roster_positions, team_count)
     details = project_players(candidates, players, limits, schedule, week, matchups)
     projections = {pid: player["Projected"] for pid, player in details.items()}
@@ -136,14 +177,8 @@ def suggest_lineup(roster, players, roster_positions, team_count, schedule, week
         if pid is None:
             rows.append({"Slot": slot_label(slot), "Player": "Unfilled"})
             continue
-        player = players[pid]
         rows.append({
             "Slot": slot_label(slot),
-            "Player": player["name"],
-            "Pos": "/".join(player["positions"]),
-            "Team": player["team"],
-            "Opponent": games[player["team"]][0],
-            "Status": "Locked" if i in locked else player.get("injury") or "Available",
-            **details.get(pid, {}),
+            **player_row(players[pid], games, details.get(pid, {}), locked=i in locked),
         })
     return rows

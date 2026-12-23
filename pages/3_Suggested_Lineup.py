@@ -3,17 +3,15 @@ import streamlit as st
 
 from league_config import DEFAULT_LEAGUE_ID
 from lineup import LOCKED_STATUSES, suggest_lineup
-from season_analysis import completed_weeks
 from season_data import (
     get_league,
     get_matchup_points,
     get_matchups,
-    get_nfl_state,
     get_players,
-    get_schedule,
+    projection_week,
     select_roster,
 )
-from top_scorers import current_nfl_week, lineup_slots
+from top_scorers import lineup_slots
 
 st.set_page_config(page_title="Suggested Lineup", layout="wide")
 st.title("Suggested Lineup")
@@ -24,25 +22,10 @@ try:
     if not roster:
         st.info("Select a fantasy team to see its lineup.")
         st.stop()
-    season = league["season"]
-    state = get_nfl_state()
-    if state["season_type"] != "regular" or str(state["season"]) != str(season):
-        st.info("Lineup suggestions are available during the league's NFL regular season.")
-        st.stop()
-    week = current_nfl_week(league, state)
-    st.subheader(f"Week {week} · {season}")
-    schedule = get_schedule(season)
-    games = [game for game in schedule if game["week"] == week]
-    if not games or all(game["status"] == "complete" for game in games):
-        st.info("No games remain this week.")
-        st.stop()
-    weeks = [w for w in completed_weeks(schedule) if w < week]
-    if not weeks:
-        st.info("Lineup suggestions need at least one completed week of scoring.")
-        st.stop()
+    week, schedule, weeks = projection_week(league)
 
     starters = []
-    if any(game["status"] in LOCKED_STATUSES for game in games):
+    if any(game["week"] == week and game["status"] in LOCKED_STATUSES for game in schedule):
         starters = next((
             team.get("starters") for team in get_matchups(DEFAULT_LEAGUE_ID, week)
             if team["roster_id"] == roster["roster_id"]
@@ -51,7 +34,7 @@ try:
             raise ValueError("Could not verify locked starters for this team.")
 
     with st.spinner("Comparing eligible lineups..."):
-        matchups = {w: get_matchup_points(season, w, league["scoring_settings"]) for w in weeks}
+        matchups = {w: get_matchup_points(league["season"], w, league["scoring_settings"]) for w in weeks}
         rows = suggest_lineup(
             roster, get_players(), league["roster_positions"], len(rosters),
             schedule, week, matchups, starters,
