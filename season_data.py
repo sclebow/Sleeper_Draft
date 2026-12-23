@@ -3,15 +3,43 @@
 import requests
 import streamlit as st
 
-from top_scorers import TIMEOUT, fetch_league, fetch_players, week_points
+from top_scorers import TIMEOUT, fetch_league, fetch_matchups, fetch_nfl_state, fetch_players, week_points
 
 SLEEPER = "https://api.sleeper.com"
 CACHE_TTL = 3600
 
 
-@st.cache_data(ttl=CACHE_TTL)
+@st.cache_data(ttl=300)
 def get_league(league_id):
     return fetch_league(league_id)
+
+
+@st.cache_data(ttl=CACHE_TTL)
+def get_nfl_state():
+    return fetch_nfl_state()
+
+
+@st.cache_data(ttl=60)
+def get_matchups(league_id, week):
+    return fetch_matchups(league_id, week)
+
+
+def select_roster(rosters, users, optional=False):
+    owners = {user["user_id"]: user for user in users}
+    labels = {}
+    for roster in rosters:
+        owner = owners.get(roster.get("owner_id"), {})
+        team = (owner.get("metadata") or {}).get("team_name")
+        name = owner.get("display_name") or f"Roster {roster['roster_id']}"
+        labels[roster["roster_id"]] = f"{team} ({name})" if team else name
+    selected = st.selectbox(
+        "Fantasy team",
+        options=list(labels),
+        format_func=labels.get,
+        index=None if optional else 0,
+        placeholder="Select a team to highlight matchups" if optional else "Select a team",
+    )
+    return next((roster for roster in rosters if roster["roster_id"] == selected), None)
 
 
 @st.cache_data(ttl=86400)  # Sleeper requests at most one player directory download per day.
@@ -19,7 +47,7 @@ def get_players():
     return fetch_players()
 
 
-@st.cache_data(ttl=CACHE_TTL)
+@st.cache_data(ttl=60)  # Kickoffs change which players can still be moved.
 def get_schedule(season):
     response = requests.get(f"{SLEEPER}/schedule/nfl/regular/{season}", timeout=TIMEOUT)
     response.raise_for_status()

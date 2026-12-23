@@ -4,7 +4,14 @@ from collections import Counter, defaultdict
 
 import pandas as pd
 
-from top_scorers import eligible_players, slot_label
+from top_scorers import (
+    eligible_players,
+    eligible_positions,
+    lineup_slots,
+    season_totals,
+    slot_label,
+    top_scorers,
+)
 
 
 def completed_weeks(schedule):
@@ -13,7 +20,22 @@ def completed_weeks(schedule):
     return sorted(weeks - unfinished)
 
 
-def prediction_windows(weekly_points, players, slots):
+def starter_limits(roster_positions, team_count):
+    """Flex pools include the dedicated starters who can also fill that flex."""
+    starters = lineup_slots(roster_positions)
+    return {
+        slot: team_count * sum(
+            set(eligible_positions(other)).issubset(eligible_positions(slot)) for other in starters
+        )
+        for slot in dict.fromkeys(starters)
+    }
+
+
+def starter_mask(averages, limit):
+    return averages.rank(axis=1, method="min", ascending=False) <= limit
+
+
+def prediction_windows(weekly_points, players, slots, limits=None):
     """Compare every lookback on the same player-weeks, using only earlier scores."""
     scores = pd.DataFrame.from_dict(weekly_points, orient="index").sort_index()
     if len(scores) < 2:
@@ -24,29 +46,76 @@ def prediction_windows(weekly_points, players, slots):
     # A one-week prediction requires a game last week. Keep that same sample
     # for longer windows, but don't count byes or missed games as zero points.
     actual = scores.where(previous.notna())
-    counts = actual.count()
-    errors = {}
-    for weeks in range(1, len(scores)):
-        forecast = previous.rolling(weeks, min_periods=1).mean()
-        errors[weeks] = (forecast - actual).abs().sum()
-    errors = pd.DataFrame(errors)
+    # Rank using only information available before the target game, never its score.
+    prior_averages = previous.expanding().mean() if limits else None
+    errors = {
+        weeks: (previous.rolling(weeks, min_periods=1).mean() - actual).abs()
+        for weeks in range(1, len(scores))
+    }
 
     results = []
     for slot in slots:
-        ids = counts.index.intersection(eligible_players(players, slot))
-        predictions = counts.loc[ids].sum()
+        ids = scores.columns.intersection(eligible_players(players, slot))
+        sample = actual[ids].notna()
+        if limits:
+            sample &= starter_mask(prior_averages[ids], limits[slot])
+        predictions = sample.sum().sum()
         best_weeks = best_error = None
         if predictions:
-            mae = (errors.loc[ids].sum() / predictions).round(10)
-            best_weeks = mae.idxmin()
-            best_error = round(mae.min(), 2)
+            mae = {
+                weeks: round(error[ids].where(sample).sum().sum() / predictions, 10)
+                for weeks, error in errors.items()
+            }
+            best_weeks = min(mae, key=mae.get)
+            best_error = round(mae[best_weeks], 2)
         results.append({
             "Position": slot_label(slot),
             "Best lookback (weeks)": best_weeks,
             "Mean absolute error": best_error,
             "Predictions": predictions,
         })
-    return pd.DataFrame(results).convert_dtypes()
+    return pd.DataFrame(results, index=slots).convert_dtypes()
+
+
+def best_lookbacks(results):
+    if results.empty:
+        return {}
+    return results["Best lookback (weeks)"].dropna().astype(int).to_dict()
+
+
+def position_rankings(history, players, owners, lookbacks, limit, limits=None):
+    """Apply each slot's own lookback, optionally restricting its season-long starter pool."""
+    end_week = max(history)
+    if limits:
+        averages = pd.DataFrame.from_dict(history, orient="index").mean().to_frame().T
+    totals_by_window = {}
+    rankings = {}
+    for slot, weeks in lookbacks.items():
+        if limits:
+            eligible = averages.columns.intersection(eligible_players(players, slot))
+            mask = starter_mask(averages[eligible], limits[slot]).iloc[0]
+            pool = {pid: players[pid] for pid in mask.index[mask]}
+        else:
+            pool = players
+        if limits or weeks not in totals_by_window:
+            weekly = [points for week, points in history.items() if week > end_week - weeks]
+            totals_by_window[weeks] = season_totals(weekly, pool, owners)
+        rankings[slot] = top_scorers(totals_by_window[weeks], slot, limit)
+    return rankings
+
+
+def highlight_matchups(rankings, roster, players, slot):
+    eligible = eligible_players(players, slot)
+    teams = {
+        players[pid]["team"] for pid in roster.get("players") or []
+        if pid in eligible and players[pid]["team"]
+    }
+    targets = {f"{prefix} {team}" for team in teams for prefix in ("vs", "@")}
+    weeks = [column for column in rankings if column.startswith("Week ")]
+    return rankings.style.map(
+        lambda value: "background-color: #ffeb3b; color: #111111" if value in targets else "",
+        subset=weeks,
+    )
 
 
 def points_allowed(schedule, weekly_matchups, players, slot):

@@ -53,12 +53,19 @@ def fetch_players():
             "name": name or player_id,
             "positions": [position for position in positions if position],
             "team": player.get("team") or "",
+            "status": player.get("status"),
+            "injury": player.get("injury_status"),
+            "active": player.get("active"),
         }
     return players
 
 
 def fetch_week_stats(season, week):
     return _get_json(f"stats/nfl/regular/{season}/{week}") or {}
+
+
+def fetch_matchups(league_id, week):
+    return _get_json(f"league/{league_id}/matchups/{week}")
 
 
 def current_nfl_week(league, nfl_state):
@@ -72,7 +79,11 @@ def current_nfl_week(league, nfl_state):
 
 def starting_slots(roster_positions):
     """Unique starting slots in league order, e.g. ['QB', 'RB', 'WR', 'TE', 'FLEX', 'SUPER_FLEX', 'DL', ...]."""
-    return list(dict.fromkeys(slot for slot in roster_positions if slot not in NON_STARTING_SLOTS))
+    return list(dict.fromkeys(lineup_slots(roster_positions)))
+
+
+def lineup_slots(roster_positions):
+    return [slot for slot in roster_positions if slot not in NON_STARTING_SLOTS]
 
 
 def eligible_positions(slot):

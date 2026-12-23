@@ -1,5 +1,6 @@
 streamlit
 pandas
+scipy
 sleeper-api-wrapper
 truststore
 requests
