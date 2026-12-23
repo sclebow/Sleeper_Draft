@@ -1,13 +1,14 @@
 ## Top scorers at each of the league's starting roster positions over the last X weeks.
 
+import requests
 import streamlit as st
 
 from league_config import DEFAULT_LEAGUE_ID
+from season_analysis import completed_weeks, prediction_windows
+from season_data import CACHE_TTL, get_league, get_players, get_schedule
 from top_scorers import (
     current_nfl_week,
-    fetch_league,
     fetch_nfl_state,
-    fetch_players,
     fetch_week_stats,
     player_owners,
     season_totals,
@@ -22,36 +23,59 @@ st.set_page_config(
     layout="wide",
 )
 
-CACHE_TTL = 3600  # 1 hour, so in-progress weeks stay reasonably fresh
-
-
-@st.cache_data(ttl=CACHE_TTL)
-def get_league(league_id):
-    return fetch_league(league_id)
-
 
 @st.cache_data(ttl=CACHE_TTL)
 def get_nfl_state():
     return fetch_nfl_state()
 
 
-@st.cache_data(ttl=86400)  # Sleeper asks that the full players list be fetched at most once per day
-def get_players():
-    return fetch_players()
-
-
-@st.cache_data(ttl=CACHE_TTL)
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
 def get_week_points(season, week, scoring_settings):
     return week_points(fetch_week_stats(season, week), scoring_settings)
+
+
+def show_prediction_windows(season, scoring_settings, slots):
+    st.subheader(f"Next-week prediction accuracy · {season}")
+    st.caption(
+        "The best lookback gives the lowest average error in fantasy points. We predict each "
+        "player's next score from their average over the prior weeks, skipping byes and missed games. "
+        "Early in the season, we use the history available so far. All lookbacks use the same "
+        "players who played in consecutive weeks. Shorter lookbacks win ties."
+    )
+    try:
+        weeks = completed_weeks(get_schedule(season))
+        if len(weeks) < 2:
+            st.info("Prediction accuracy needs at least two completed weeks.")
+            return
+        with st.spinner("Comparing prediction windows..."):
+            history = {}
+            for week in weeks:
+                history[week] = get_week_points(season, week, scoring_settings)
+                if not history[week]:
+                    raise ValueError(f"Sleeper has no stats for week {week} of {season}.")
+            players = get_players()
+    except (requests.RequestException, ValueError) as error:
+        st.error(f"Could not load prediction history: {error}")
+        return
+
+    results = prediction_windows(history, players, slots)
+    if results.empty or not results["Predictions"].any():
+        st.info("No eligible players have played in consecutive weeks yet.")
+    else:
+        st.caption(f"Tested 1–{max(weeks) - 1} weeks using completed games through week {max(weeks)}.")
+        st.dataframe(results, hide_index=True)
 
 
 league, rosters, users = get_league(DEFAULT_LEAGUE_ID)
 season = league["season"]
 scoring_settings = league["scoring_settings"]
-current_week = current_nfl_week(league, get_nfl_state())
+slots = starting_slots(league["roster_positions"])
 
 st.title("Top Scorers by Roster Position")
+if st.toggle("Show best prediction window by position"):
+    show_prediction_windows(season, scoring_settings, slots)
 
+current_week = current_nfl_week(league, get_nfl_state())
 weeks_col, limit_col = st.columns(2)
 weeks_back = weeks_col.number_input(
     "Last X weeks",
@@ -90,6 +114,6 @@ column_config = {
     "Pts/G": st.column_config.NumberColumn(format="%.2f"),
 }
 
-for slot in starting_slots(league["roster_positions"]):
+for slot in slots:
     st.subheader(slot_label(slot))
     st.dataframe(top_scorers(totals, slot, limit), hide_index=True, column_config=column_config)

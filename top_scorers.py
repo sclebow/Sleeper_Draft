@@ -79,6 +79,11 @@ def eligible_positions(slot):
     return FLEX_SLOTS[slot][1] if slot in FLEX_SLOTS else (slot,)
 
 
+def eligible_players(players, slot):
+    eligible = set(eligible_positions(slot))
+    return {pid for pid, player in players.items() if not eligible.isdisjoint(player["positions"])}
+
+
 def slot_label(slot):
     if slot in FLEX_SLOTS:
         label, positions = FLEX_SLOTS[slot]

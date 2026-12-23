@@ -1,0 +1,59 @@
+"""Cached Sleeper data shared by the league analysis pages."""
+
+import requests
+import streamlit as st
+
+from top_scorers import TIMEOUT, fetch_league, fetch_players, week_points
+
+SLEEPER = "https://api.sleeper.com"
+CACHE_TTL = 3600
+
+
+@st.cache_data(ttl=CACHE_TTL)
+def get_league(league_id):
+    return fetch_league(league_id)
+
+
+@st.cache_data(ttl=86400)  # Sleeper requests at most one player directory download per day.
+def get_players():
+    return fetch_players()
+
+
+@st.cache_data(ttl=CACHE_TTL)
+def get_schedule(season):
+    response = requests.get(f"{SLEEPER}/schedule/nfl/regular/{season}", timeout=TIMEOUT)
+    response.raise_for_status()
+    games = response.json()
+    if not isinstance(games, list) or not games or any(
+        not {"week", "home", "away", "status"}.issubset(game) for game in games
+    ):
+        raise ValueError(f"Sleeper did not return a valid regular-season schedule for {season}.")
+    return games
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def get_matchup_points(season, week, scoring_settings):
+    # Unlike the v1 stat map, these rows identify the actual opponent at game time.
+    response = requests.get(
+        f"{SLEEPER}/stats/nfl/{season}/{week}",
+        params={
+            "season_type": "regular",
+            "position[]": ["QB", "RB", "WR", "TE", "K", "DEF", "DL", "LB", "DB"],
+            "order_by": "pts_ppr",
+        },
+        timeout=TIMEOUT,
+    )
+    response.raise_for_status()
+    rows = response.json()
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"Sleeper did not return weekly stats for week {week} of {season}.")
+    stats = {row["player_id"]: row["stats"] for row in rows if row.get("stats")}
+    points = week_points(stats, scoring_settings)
+    matchups = {}
+    for row in rows:
+        pid = row["player_id"]
+        if pid in points:
+            if not row.get("opponent"):
+                raise ValueError(f"Sleeper did not identify the opponent for player {pid} in week {week}.")
+            matchups[pid] = (row["opponent"], points[pid])
+    return matchups
