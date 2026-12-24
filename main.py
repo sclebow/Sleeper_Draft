@@ -27,5 +27,6 @@ st.navigation({
         page("app_pages/12_Career_Longevity.py", "Career Longevity", "Career_Longevity"),
         page("app_pages/13_Draft_History.py", "Draft History", "Draft_History"),
         page("app_pages/14_Trade_History.py", "Trade History", "Trade_History"),
+        page("app_pages/16_Waiver_History.py", "Waiver History", "Waiver_History"),
     ],
 }).run()
