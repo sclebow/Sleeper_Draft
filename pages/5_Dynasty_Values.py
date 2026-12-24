@@ -113,6 +113,8 @@ def show_rankings():
         )
     )
     show_table(rankings, roster_labels(rosters, users))
+    with st.expander("Which positions are easiest to replace?"):
+        show_waivers(aging, len(rosters))
     with st.expander("How dynasty value is estimated"):
         show_model(season, trends, aging, len(rosters))
 
@@ -147,10 +149,50 @@ def show_table(rankings, labels):
     rankings["Fantasy Team"] = rankings.pop("Roster").map(labels).fillna("Free Agent")
     st.dataframe(
         rankings, hide_index=True,
+        column_config={
+            "Waiver discount": st.column_config.NumberColumn(
+                format="percent", help="Share of value removed because of available replacements at Best pos."
+            ),
+        },
         column_order=[
-            "Rank", "Player", "Tier", "Dynasty value", "Pos", "Best pos", "NFL Team", "Fantasy Team",
-            "Age", "Age factor", "NFL pick", "GP", "Weighted Pts/G", "Pos benchmark",
+            "Rank", "Player", "Tier", "Dynasty value", "Pos", "Best pos", "Waiver discount",
+            "NFL Team", "Fantasy Team", "Age", "Age factor", "NFL pick", "GP", "Weighted Pts/G", "Pos benchmark",
         ],
+    )
+
+
+def percent(value):
+    return "—" if value is None else f"{min(max(value, 0), 1):.0%}"
+
+
+def show_waivers(models, team_count):
+    st.write(
+        "A larger discount means more of a player's value is available for free. We use today's "
+        "unrostered, available players on NFL teams, not historical ownership. IR and taxi players count as owned."
+    )
+    st.dataframe([
+        {
+            "Position": pos, "Waiver discount": percent(model["discount"]),
+            "Free-agent depth": percent(model["replacement"]),
+            "Top-5 FA weeks": percent(model["top_five_rate"]),
+            "Weekly FA level": percent(model["weekly_level"]),
+        }
+        for pos, model in sorted(models.items(), key=lambda item: -item[1]["discount"])
+    ], hide_index=True)
+    st.write(
+        f"Free-agent depth compares the top {team_count} available players with the top {team_count} "
+        "overall at their position by weighted total points. We average the ratios rank by rank, "
+        "counting missing replacements as zero."
+    )
+    st.write(
+        "Top-5 FA weeks shows how often a current free agent finished in the top five, including ties. "
+        "Weekly FA level averages the best such score divided by the leader's score, or zero if none "
+        "made the top five. We use each position's season weights and skip weeks with fewer than five "
+        "positive scorers. A dash means no qualifying data and no discount from that measure."
+    )
+    st.caption(
+        "Value kept = (1 − free-agent depth) × (1 − weekly FA level). "
+        "For example, 80% depth and a 75% weekly level leave 5% of the original value."
     )
 
 
@@ -181,11 +223,11 @@ def show_model(season, trends, aging, team_count):
     ], hide_index=True)
     st.write(
         "This is a relative score, not a trade price. A score of 100 represents the production "
-        "of a top player at the position before age and draft adjustments. Scores can exceed 100. "
+        "of a top player at the position before age, draft and waiver adjustments. Scores can exceed 100. "
         f"Each position's benchmark is the combined weighted points per game of its top {team_count} "
         "players by weighted total points. We compare players only with others at the same position, "
-        "never with a flex pool. Best pos shows which position gives the highest value after age and "
-        "draft adjustments. Weighted Pts/G and Pos benchmark use that position. GP counts each game once."
+        "never with a flex pool. Best pos shows which position gives the highest value after all "
+        "adjustments. Weighted Pts/G and Pos benchmark use that position. GP counts each game once."
     )
     st.write(
         f"NFL draft capital counts as {DRAFT_GAMES} current-season games at 64 / (63 + overall pick) of the benchmark. "
@@ -201,23 +243,17 @@ def show_model(season, trends, aging, team_count):
     )
     st.write(
         "Age matters more when good players are hard to replace and production carries over. "
-        f"Each of the next {AGE_HORIZON} seasons counts by (1 − free-agent level) × persistence, "
-        "compounded per year. We compare the best free agent with the position leader, the second "
-        "best with the runner-up, and so on, using weighted total points. Free-agent level averages "
-        f"those ratios across {team_count} teams. Only free agents on NFL teams count, and missing "
-        "replacements count as zero. Persistence is "
+        f"Each of the next {AGE_HORIZON} seasons counts by (1 − free-agent depth) × persistence, "
+        "compounded per year. Persistence is "
         "how much of one season's production carries into the next. Age factor is the weighted "
         "average of projected production relative to now. A factor of 1.000 means no adjustment. "
         "Unknown ages and team defenses have no age adjustment."
     )
 
-    def percent(value):
-        return "—" if value is None else f"{min(max(value, 0), 1):.0%}"
-
     st.dataframe([
         {
             "Position": position, "Peak age": describe_peak(model),
-            "Persistence": percent(model["persistence"]), "Free-agent level": percent(model["replacement"]),
+            "Persistence": percent(model["persistence"]), "Free-agent depth": percent(model["replacement"]),
             "Future-season weight": percent(model["future_weight"]),
             "Consecutive-season comparisons": model["samples"],
         }

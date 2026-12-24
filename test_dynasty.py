@@ -7,13 +7,66 @@ from dynasty import draft_profiles, dynasty_rankings, fit_retention
 
 
 class DynastyTests(unittest.TestCase):
+    def test_frequent_top_five_replacements_reduce_value_across_positions(self):
+        players, scores = {}, {}
+        rosters = [{"roster_id": i + 1, "players": []} for i in range(12)]
+        for position in ("K", "DB", "QB"):
+            for i in range(20):
+                pid = f"{position}{i}"
+                players[pid] = {"name": pid, "positions": [position], "team": "TEN"}
+                scores[pid] = 10 - i / 10
+                if i < 12:
+                    rosters[i]["players"].append(pid)
+        # Same production everywhere. Only QB has all the leading scorers locked up.
+        for i in (1, 3):
+            rosters[i]["players"] = [f"QB{i}"]
+        rankings, _, model = dynasty_rankings(
+            players, rosters, ["K", "IDP_FLEX", "SUPER_FLEX"], {}, [scores] * 15, [], []
+        )
+        table = rankings.set_index("Player")
+        for pos in ("K", "DB"):
+            self.assertEqual(model[pos]["top_five_rate"], 1)
+            self.assertAlmostEqual(model[pos]["weekly_level"], 0.99)
+            self.assertLess(table.loc[f"{pos}0", "Dynasty value"], 5)
+            self.assertEqual(table.loc[f"{pos}0", "Tier"], "5 - Fringe")
+        self.assertEqual(model["QB"]["top_five_rate"], 0)
+        self.assertGreater(table.loc["QB0", "Dynasty value"], 30)
+
+        # Picking up the two leading options restores the same scarcity as QB.
+        for i in (1, 3):
+            rosters[i]["players"].extend([f"K{i}", f"DB{i}"])
+        updated, _, _ = dynasty_rankings(players, rosters, ["K", "IDP_FLEX", "SUPER_FLEX"], {}, [scores] * 15, [], [])
+        self.assertEqual(updated.set_index("Player").loc["K0", "Dynasty value"], table.loc["QB0", "Dynasty value"])
+
+    def test_only_available_replacements_count_and_best_position_includes_scarcity(self):
+        players = {
+            pid: {"name": pid, "positions": ["DL"], "team": "LV"}
+            for pid in ("reserve", "taxi", "out", "inactive", "unsigned", "free")
+        }
+        players["dual"] = {"name": "dual", "positions": ["DL", "LB"], "team": "LV"}
+        players["out"]["injury"] = "Out"
+        players["inactive"]["active"] = False
+        players["unsigned"]["team"] = ""
+        rosters = [{"roster_id": 1, "players": ["dual"], "reserve": ["reserve"], "taxi": ["taxi"]}]
+        week = dict.fromkeys(players, 10)
+        current = [week, {**week, "free": 1}]
+        rankings, _, model = dynasty_rankings(players, rosters, ["IDP_FLEX"], {}, current, [], [])
+        self.assertEqual(model["DL"]["top_five_rate"], 0.5)
+        self.assertAlmostEqual(model["DL"]["replacement"], 0.55)
+        table = rankings.set_index("Player")
+        self.assertEqual(table.loc["dual", "Best pos"], "LB")
+        self.assertEqual(table.loc["dual", "Dynasty value"], 40)
+        self.assertEqual(table.loc["reserve", "Waiver discount"], 0.775)
+        self.assertEqual(table.loc["reserve", "Dynasty value"], 9)
+
     def test_position_leaders_have_equal_value_despite_different_scoring_scales(self):
         players = {
             pid: {"name": pid, "positions": [pos], "team": "TEN"}
             for pid, pos in [("qb", "QB"), ("other", "QB"), ("k", "K")]
         }
         history = [{"qb": 30, "other": 15, "k": 8}] * 12
-        rankings, *_ = dynasty_rankings(players, [{"roster_id": 1}], ["QB", "K"], {}, history, [], [])
+        rosters = [{"roster_id": 1, "players": list(players)}]
+        rankings, *_ = dynasty_rankings(players, rosters, ["QB", "K"], {}, history, [], [])
         table = rankings.set_index("Player")
         self.assertEqual(table["Dynasty value"].to_dict(), {"qb": 80, "k": 80, "other": 40})
         self.assertEqual(table["Pos benchmark"].to_dict(), {"qb": 30, "other": 30, "k": 8})
@@ -31,7 +84,8 @@ class DynastyTests(unittest.TestCase):
         ]:
             with self.subTest(positions=positions, slots=slots):
                 players["dual"] = {"name": "dual", "positions": positions, "team": "LV"}
-                rankings, trends, _ = dynasty_rankings(players, [{"roster_id": 1}], slots, {}, history, [], [])
+                rosters = [{"roster_id": 1, "players": list(players)}]
+                rankings, trends, _ = dynasty_rankings(players, rosters, slots, {}, history, [], [])
                 self.assertEqual(set(trends), {"DL", "LB"})
                 self.assertEqual(len(rankings), 3)
                 table = rankings.set_index("Player")
@@ -50,7 +104,7 @@ class DynastyTests(unittest.TestCase):
         previous = [{"dual": 12, "runner": 50, "receiver": 20}]
         current = [{"dual": 10, "runner": 10, "receiver": 0}, {"dual": 10, "runner": 10, "receiver": 10}]
         rankings, trends, aging = dynasty_rankings(
-            players, [{"roster_id": 1}], ["RB", "WR", "FLEX"], {}, current, previous, []
+            players, [{"roster_id": 1, "players": list(players)}], ["RB", "WR", "FLEX"], {}, current, previous, []
         )
         self.assertEqual(trends, {"RB": (0, 2), "WR": (1, 2)})
         dual = rankings.set_index("Player").loc["dual"]
@@ -137,7 +191,8 @@ class DynastyTests(unittest.TestCase):
         }
         # With one team and 12 games, the top scorer earns 12 / (12 + 3) = 80.
         week = {"elite": 20, "tied": 20, "core": 15, "solid": 10, "depth": 5, "fringe": 0}
-        rankings, *_ = dynasty_rankings(players, [{"roster_id": 1}], ["QB"], {}, [week] * 12, [], [])
+        rosters = [{"roster_id": 1, "players": list(players)}]
+        rankings, *_ = dynasty_rankings(players, rosters, ["QB"], {}, [week] * 12, [], [])
         self.assertEqual(rankings["Dynasty value"].tolist(), [80, 80, 60, 40, 20, 0])
         self.assertEqual(rankings["Tier"].tolist(), [
             "1 - Elite", "1 - Elite", "2 - Core", "3 - Solid", "4 - Depth", "5 - Fringe",
@@ -159,7 +214,7 @@ class DynastyTests(unittest.TestCase):
         previous = [{"young": 0, "older": 0, "declining": 20}]
         profiles = {"early": (5, 23), "late": (105, 23)}
         rankings, *_ = dynasty_rankings(
-            players, [{"roster_id": 1}], ["FLEX", "SUPER_FLEX"], profiles, current, previous, []
+            players, [{"roster_id": 1, "players": list(players)}], ["FLEX", "SUPER_FLEX"], profiles, current, previous, []
         )
         rankings = rankings.set_index("Player")
         self.assertEqual(len(rankings), 5)
@@ -217,11 +272,11 @@ class DynastyTests(unittest.TestCase):
         ):
             get.return_value.content = b"sleeper_id,draft_ovr,age\na,40,21\n"
             app = AppTest.from_file("pages/5_Dynasty_Values.py").run()
-            self.assertEqual(app.dataframe[1].value.iloc[0]["2025"], "50%")
+            self.assertEqual(app.dataframe[2].value.iloc[0]["2025"], "50%")
             self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "GP"], 2)
             schedule[-1]["status"] = "complete"
             app.run()
-            self.assertEqual(app.dataframe[1].value.iloc[0]["2025"], "0%")
+            self.assertEqual(app.dataframe[2].value.iloc[0]["2025"], "0%")
             self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "GP"], 3)
 
     def test_filters_intersect_without_changing_global_ranks(self):
