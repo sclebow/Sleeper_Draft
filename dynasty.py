@@ -1,16 +1,18 @@
-"""Relative dynasty estimates from NFL draft capital and league-scored player history."""
+"""Relative dynasty estimates from NFL draft capital, age and league-scored player history."""
 
 from collections import Counter, defaultdict
 from io import BytesIO
 
+import numpy as np
 import pandas as pd
 
 from top_scorers import FLEX_SLOTS, NON_STARTING_SLOTS, eligible_positions, roster_player_ids, starting_slots
 
 
-# Modeling assumptions, not historical retirement ages or trade prices.
-HALF_VALUE_AGE = {"QB": 34, "RB": 28, "WR": 31, "TE": 32, "K": 36}
 DRAFT_GAMES = 3  # In full-weight current-season games.
+AGE_HORIZON = 10  # Future seasons considered by the age factor.
+MIN_AGE_SAMPLES = 20  # Consecutive-season comparisons needed to fit a position's age curve.
+MIN_SEASON_GAMES = 4
 TIER_MINIMUMS = {
     "1 - Elite": 80,
     "2 - Core": 60,
@@ -74,13 +76,80 @@ def fit_retention(seasons, positions):
     return trends
 
 
-def position_value(position, age, capital, points, games, benchmark):
+def season_games(history):
+    totals = defaultdict(lambda: [0, 0])
+    for week in history:
+        for pid, score in week.items():
+            totals[pid][0] += score
+            totals[pid][1] += 1
+    return totals
+
+
+def fit_aging(seasons, positions, ages, benchmarks):
+    """Seasons newest first. Fit next-season production from current production and age."""
+    totals = [season_games(history) for history in seasons]
+    samples = defaultdict(list)
+    for lag in range(1, len(totals)):
+        later = totals[lag - 1]
+        for pid, (points, games) in totals[lag].items():
+            if pid not in later or pid not in positions or not ages.get(pid):
+                continue
+            next_points, next_games = later[pid]
+            if min(games, next_games) < MIN_SEASON_GAMES:
+                continue
+            weight = 2 * games * next_games / (games + next_games)
+            for position in positions[pid]:
+                if benchmarks.get(position):
+                    scale = benchmarks[position]
+                    samples[position].append((
+                        points / games / scale, next_points / next_games / scale, ages[pid] - lag, weight
+                    ))
+
+    curves, counts = {}, {position: len(rows) for position, rows in samples.items()}
+    for position, rows in samples.items():
+        if len(rows) < MIN_AGE_SAMPLES:
+            continue
+        level, following, age, weight = np.array(rows, dtype=float).T
+        root = np.sqrt(weight)
+        design = np.column_stack([np.ones_like(level), level, age]) * root[:, None]
+        # Controlling for current production keeps regression to the mean out of the age effect.
+        (intercept, persistence, slope), _, rank, _ = np.linalg.lstsq(design, following * root, rcond=None)
+        average = np.average(level, weights=weight)
+        if rank < 3 or average <= 0:
+            continue
+        curves[position] = {
+            # Expected yearly change for an average player, as a share of their production.
+            "base": float((intercept + (persistence - 1) * average) / average),
+            "slope": float(slope / average),
+            "persistence": float(persistence),
+            "ages": (float(age.min()), float(age.max())),
+        }
+    return curves, counts
+
+
+def peak_age(curve):
+    """Age at which an average player's expected yearly change turns negative."""
+    return -curve["base"] / curve["slope"] if curve["slope"] < 0 else None
+
+
+def age_factor(curve, future_weight, age):
+    """Weighted average of projected production over future seasons, relative to now."""
+    if not curve or not age or future_weight <= 0:
+        return 1.0
+    low, high = curve["ages"]
+    level = total = weights = 1.0
+    for year in range(1, AGE_HORIZON + 1):
+        # Hold the yearly change constant beyond the ages seen in the data.
+        level += curve["base"] + curve["slope"] * min(max(age + year - 1, low), high)
+        total += future_weight**year * max(0.0, level)
+        weights += future_weight**year
+    return total / weights
+
+
+def production_value(capital, points, games, benchmark):
     # Draft capital gives way to actual production, including zero-point games.
     production = max(0, points) / benchmark if benchmark else 0
-    value = (production + DRAFT_GAMES * capital) / (games + DRAFT_GAMES)
-    if age and position != "DEF":
-        value /= 1 + 2 ** ((age - HALF_VALUE_AGE.get(position, 31)) / 3)
-    return value
+    return (production + DRAFT_GAMES * capital) / (games + DRAFT_GAMES)
 
 
 def dynasty_rankings(players, rosters, slots, profiles, current, previous, older):
@@ -128,6 +197,24 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous, older
         leaders = sorted(ids, key=points.get, reverse=True)[:len(rosters)]
         benchmarks[position] = sum(points[p] for p in leaders) / sum(weighted_games[p] for p in leaders)
 
+    ages = {}
+    for pid in positions:
+        age = players[pid].get("age") or profiles.get(pid, (None, None))[1]
+        if age:
+            ages[pid] = age
+    curves, counts = fit_aging((current, previous, older), positions, ages, benchmarks)
+
+    # Age matters less where free agents score like starters or production doesn't persist.
+    replacement, future_weights = {}, {}
+    for position, ids in by_position.items():
+        free = [key for key in ids if key[0] not in owners and players[key[0]]["team"]]
+        top = sorted(free, key=points.get, reverse=True)[:len(rosters)]
+        level = sum(points[k] for k in top) / sum(weighted_games[k] for k in top) if top else 0
+        replacement[position] = min(1, level / benchmarks[position])
+    for position, curve in curves.items():
+        persistence = min(max(curve["persistence"], 0), 1)
+        future_weights[position] = (1 - replacement.get(position, 0)) * persistence
+
     rows = []
     used_positions = set()
     for pid, real in pool.items():
@@ -135,15 +222,14 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous, older
             continue
         used_positions.update(real)
         player = players[pid]
-        pick, profile_age = profiles.get(pid, (None, None))
-        age = player.get("age") or profile_age
+        pick, _ = profiles.get(pid, (None, None))
+        age = ages.get(pid)
         capital = 64 / (63 + pick) if pick else 0
-        values = {
-            pos: position_value(
-                pos, age, capital, points[pid, pos], weighted_games[pid, pos], benchmarks.get(pos)
-            )
-            for pos in real
-        }
+        factors, values = {}, {}
+        for pos in real:
+            factors[pos] = 1.0 if pos == "DEF" else age_factor(curves.get(pos), future_weights.get(pos, 0), age)
+            base = production_value(capital, points[pid, pos], weighted_games[pid, pos], benchmarks.get(pos))
+            values[pos] = factors[pos] * base
         best = max(values, key=values.get)
         score = round(100 * values[best], 2)
         games = weighted_games[pid, best]
@@ -156,6 +242,7 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous, older
             "Dynasty value": score,
             "Tier": next(label for label, minimum in TIER_MINIMUMS.items() if score >= minimum),
             "Age": age,
+            "Age factor": round(factors[best], 3),
             "NFL pick": pick,
             "GP": appearances[pid],
             "Weighted Pts/G": round(points[pid, best] / games, 2) if games else None,
@@ -166,4 +253,15 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous, older
     rankings = pd.DataFrame(rows).convert_dtypes()
     rankings = rankings.sort_values(["Dynasty value", "Player"], ascending=[False, True])
     rankings.insert(0, "Rank", rankings["Dynasty value"].rank(method="min", ascending=False).astype(int))
-    return rankings, {pos: trend for pos, trend in trends.items() if pos in used_positions}
+    age_model = {
+        position: {
+            "samples": counts.get(position, 0),
+            "peak": peak_age(curves[position]) if position in curves else None,
+            "ages": curves[position]["ages"] if position in curves else None,
+            "persistence": curves[position]["persistence"] if position in curves else None,
+            "replacement": replacement.get(position),
+            "future_weight": future_weights.get(position, 0),
+        }
+        for position in sorted(used_positions)
+    }
+    return rankings, {pos: trend for pos, trend in trends.items() if pos in used_positions}, age_model

@@ -13,7 +13,7 @@ class DynastyTests(unittest.TestCase):
             for pid, pos in [("qb", "QB"), ("other", "QB"), ("k", "K")]
         }
         history = [{"qb": 30, "other": 15, "k": 8}] * 12
-        rankings, _ = dynasty_rankings(players, [{"roster_id": 1}], ["QB", "K"], {}, history, [], [])
+        rankings, *_ = dynasty_rankings(players, [{"roster_id": 1}], ["QB", "K"], {}, history, [], [])
         table = rankings.set_index("Player")
         self.assertEqual(table["Dynasty value"].to_dict(), {"qb": 80, "k": 80, "other": 40})
         self.assertEqual(table["Pos benchmark"].to_dict(), {"qb": 30, "other": 30, "k": 8})
@@ -31,7 +31,7 @@ class DynastyTests(unittest.TestCase):
         ]:
             with self.subTest(positions=positions, slots=slots):
                 players["dual"] = {"name": "dual", "positions": positions, "team": "LV"}
-                rankings, trends = dynasty_rankings(players, [{"roster_id": 1}], slots, {}, history, [], [])
+                rankings, trends, _ = dynasty_rankings(players, [{"roster_id": 1}], slots, {}, history, [], [])
                 self.assertEqual(set(trends), {"DL", "LB"})
                 self.assertEqual(len(rankings), 3)
                 table = rankings.set_index("Player")
@@ -41,7 +41,7 @@ class DynastyTests(unittest.TestCase):
                 self.assertEqual(table.loc["dual", "GP"], 12)
                 self.assertEqual(table.loc["dl", "Dynasty value"], 64)
 
-    def test_each_position_uses_its_own_history_and_age_curve(self):
+    def test_each_position_uses_its_own_history(self):
         players = {
             "dual": {"name": "dual", "positions": ["RB", "WR"], "team": "TEN", "age": 28},
             "runner": {"name": "runner", "positions": ["RB"], "team": "LV"},
@@ -49,14 +49,54 @@ class DynastyTests(unittest.TestCase):
         }
         previous = [{"dual": 12, "runner": 50, "receiver": 20}]
         current = [{"dual": 10, "runner": 10, "receiver": 0}, {"dual": 10, "runner": 10, "receiver": 10}]
-        rankings, trends = dynasty_rankings(
+        rankings, trends, aging = dynasty_rankings(
             players, [{"roster_id": 1}], ["RB", "WR", "FLEX"], {}, current, previous, []
         )
         self.assertEqual(trends, {"RB": (0, 2), "WR": (1, 2)})
         dual = rankings.set_index("Player").loc["dual"]
         self.assertEqual(dual["Best pos"], "WR")
         self.assertEqual(dual["Weighted Pts/G"], 10.67)
-        self.assertEqual(dual["Dynasty value"], 33.33)
+        # RB: 20 / 10 over 2 games → 2 / 5. WR: 32 / 10.67 over 3 games → 3 / 6.
+        self.assertEqual(dual["Dynasty value"], 50)
+        # Two short seasons are too little history to estimate aging.
+        self.assertEqual(dual["Age factor"], 1)
+        self.assertIsNone(aging["WR"]["peak"])
+
+    def test_fitted_age_curve_matters_only_when_players_are_scarce_and_production_persists(self):
+        def history(rule):
+            players = {
+                "young": {"name": "young", "positions": ["RB"], "team": "LV", "age": 23},
+                "old": {"name": "old", "positions": ["RB"], "team": "LV", "age": 31},
+            }
+            before, after = {}, {"young": 12, "old": 12}
+            for i in range(24):
+                pid, age = f"rb{i}", 22 + i % 11
+                players[pid] = {"name": pid, "positions": ["RB"], "team": "LV", "age": age}
+                before[pid] = 10 + 2 * (i % 5)
+                after[pid] = rule(before[pid], age)
+            return players, [after] * 4, [before] * 4
+
+        everyone = [{"roster_id": 1, "players": ["young", "old", *(f"rb{i}" for i in range(24))]}]
+        # Each season, players keep their production and gain or lose half a point per year from 27.
+        players, current, previous = history(lambda points, age: points + 0.5 * (27 - age))
+        rankings, _, aging = dynasty_rankings(players, everyone, ["RB"], {}, current, previous, [])
+        factors = rankings.set_index("Player")["Age factor"]
+        self.assertAlmostEqual(aging["RB"]["peak"], 26)
+        self.assertAlmostEqual(aging["RB"]["persistence"], 1)
+        self.assertEqual((aging["RB"]["samples"], aging["RB"]["replacement"]), (24, 0))
+        self.assertGreater(factors["young"], 1)
+        self.assertLess(factors["old"], 0.5)
+
+        # Plenty of free agents score like starters, so future seasons carry no extra weight.
+        rankings, _, aging = dynasty_rankings(players, [{"roster_id": 1}], ["RB"], {}, current, previous, [])
+        self.assertEqual(aging["RB"]["replacement"], 1)
+        self.assertTrue((rankings["Age factor"] == 1).all())
+
+        # Next season's score is unrelated to this season's, so production doesn't persist.
+        players, current, previous = history(lambda points, age: 20 + 0.5 * (27 - age))
+        rankings, _, aging = dynasty_rankings(players, everyone, ["RB"], {}, current, previous, [])
+        self.assertAlmostEqual(aging["RB"]["persistence"], 0)
+        self.assertTrue((rankings["Age factor"] == 1).all())
 
     def test_tiers_use_displayed_values_and_keep_tied_players_together(self):
         players = {
@@ -65,7 +105,7 @@ class DynastyTests(unittest.TestCase):
         }
         # With one team and 12 games, the top scorer earns 12 / (12 + 3) = 80.
         week = {"elite": 20, "tied": 20, "core": 15, "solid": 10, "depth": 5, "fringe": 0}
-        rankings, _ = dynasty_rankings(players, [{"roster_id": 1}], ["QB"], {}, [week] * 12, [], [])
+        rankings, *_ = dynasty_rankings(players, [{"roster_id": 1}], ["QB"], {}, [week] * 12, [], [])
         self.assertEqual(rankings["Dynasty value"].tolist(), [80, 80, 60, 40, 20, 0])
         self.assertEqual(rankings["Tier"].tolist(), [
             "1 - Elite", "1 - Elite", "2 - Core", "3 - Solid", "4 - Depth", "5 - Fringe",
@@ -78,7 +118,7 @@ class DynastyTests(unittest.TestCase):
         )
         self.assertEqual(profiles, {"9493": (177, 25), "5947": (None, 30)})
 
-    def test_age_draft_capital_and_recent_performance_change_value(self):
+    def test_draft_capital_and_recent_performance_change_value(self):
         players = {
             pid: {"name": pid, "positions": ["WR"], "team": "TEN", "age": 32 if pid == "older" else 23}
             for pid in ("young", "older", "declining", "early", "late")
@@ -86,7 +126,7 @@ class DynastyTests(unittest.TestCase):
         current = [{"young": 20, "older": 20, "declining": 0}] * 2
         previous = [{"young": 0, "older": 0, "declining": 20}]
         profiles = {"early": (5, 23), "late": (105, 23)}
-        rankings, _ = dynasty_rankings(
+        rankings, *_ = dynasty_rankings(
             players, [{"roster_id": 1}], ["FLEX", "SUPER_FLEX"], profiles, current, previous, []
         )
         rankings = rankings.set_index("Player")
@@ -94,7 +134,8 @@ class DynastyTests(unittest.TestCase):
         self.assertEqual(rankings.loc["young", "Weighted Pts/G"], 20)
         self.assertEqual(rankings.loc["young", "GP"], 3)
         values = rankings["Dynasty value"]
-        self.assertGreater(values["young"], values["older"])
+        # Too little history to fit an age curve, so age alone doesn't separate them.
+        self.assertEqual(values["young"], values["older"])
         self.assertGreater(values["young"], values["declining"])
         self.assertGreater(values["early"], values["late"])
         self.assertGreater(values["late"], 0)
@@ -107,7 +148,7 @@ class DynastyTests(unittest.TestCase):
         older = [{"qb": 10, "rb": 20, "wr": 10}]
         previous = [{"qb": 20, "rb": 20}]
         current = [{"qb": 5, "rb": 0, "wr": 20}, {}, {"qb": 10, "rb": 0}]
-        rankings, trends = dynasty_rankings(
+        rankings, trends, _ = dynasty_rankings(
             players, [{"roster_id": 1}], ["SUPER_FLEX"], {}, current, previous, older
         )
         # (5 + .5 * 20 + .25 * 10) / (1 + .5 + .25) predicts the second QB game exactly.

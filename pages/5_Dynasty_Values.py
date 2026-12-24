@@ -1,7 +1,15 @@
 import requests
 import streamlit as st
 
-from dynasty import DRAFT_GAMES, HALF_VALUE_AGE, TIER_MINIMUMS, draft_profiles, dynasty_rankings
+from dynasty import (
+    AGE_HORIZON,
+    DRAFT_GAMES,
+    MIN_AGE_SAMPLES,
+    MIN_SEASON_GAMES,
+    TIER_MINIMUMS,
+    draft_profiles,
+    dynasty_rankings,
+)
 from league_config import DEFAULT_LEAGUE_ID
 from season_analysis import completed_weeks
 from season_data import (
@@ -91,7 +99,7 @@ def show_rankings():
                 histories.append(scores)
         if not any(histories) and not profiles:
             raise ValueError("No scoring or draft history available.")
-        rankings, trends = dynasty_rankings(
+        rankings, trends, aging = dynasty_rankings(
             get_players(), rosters, league["roster_positions"], profiles, *histories
         )
     except (requests.RequestException, ValueError) as error:
@@ -106,7 +114,7 @@ def show_rankings():
     )
     show_table(rankings, roster_labels(rosters, users))
     with st.expander("How dynasty value is estimated"):
-        show_model(season, trends, len(rosters))
+        show_model(season, trends, aging, len(rosters))
 
 
 def show_table(rankings, labels):
@@ -141,12 +149,23 @@ def show_table(rankings, labels):
         rankings, hide_index=True,
         column_order=[
             "Rank", "Player", "Tier", "Dynasty value", "Pos", "Best pos", "NFL Team", "Fantasy Team",
-            "Age", "NFL pick", "GP", "Weighted Pts/G", "Pos benchmark",
+            "Age", "Age factor", "NFL pick", "GP", "Weighted Pts/G", "Pos benchmark",
         ],
     )
 
 
-def show_model(season, trends, team_count):
+def describe_peak(model):
+    if model["ages"] is None:
+        return f"Fewer than {MIN_AGE_SAMPLES} comparisons"
+    low, high = model["ages"]
+    if model["peak"] is None:
+        return "No decline found"
+    if model["peak"] < low:
+        return f"Before {low:g}"
+    return f"After {high:g}" if model["peak"] > high else f"{model['peak']:.1f}"
+
+
+def show_model(season, trends, aging, team_count):
     st.write(
         "For each position, we replay past games in order and predict each player's next score "
         "from earlier games only. We choose the annual weight from 0% to 100% with the lowest "
@@ -174,10 +193,34 @@ def show_model(season, trends, team_count):
         "players get no draft credit. Players without games can still earn value from draft capital."
     )
     st.write(
-        "The age multiplier is 1 / (1 + 2^((age − midpoint) / 3)). The assumed half-value ages are "
-        + ", ".join(f"{position} {age}" for position, age in HALF_VALUE_AGE.items())
-        + ", and 31 for other positions. Unknown ages and team defenses have no age adjustment."
+        f"Age effects come from players with at least {MIN_SEASON_GAMES} games in consecutive seasons. "
+        "For each position, we fit next-season points per game from current points per game and age, "
+        "weighted by games played. Holding current production fixed separates aging from "
+        "regression to the mean. The peak age is where an average player at that position stops "
+        f"improving. Positions with fewer than {MIN_AGE_SAMPLES} comparisons get no age adjustment."
     )
+    st.write(
+        "Age matters more when good players are hard to replace and production carries over. "
+        f"Each of the next {AGE_HORIZON} seasons counts by (1 − free-agent level) × persistence, "
+        "compounded per year. Free-agent level is the weighted points per game of the top "
+        f"{team_count} free agents with an NFL team, relative to the position benchmark. Persistence is "
+        "how much of one season's production carries into the next. Age factor is the weighted "
+        "average of projected production relative to now. A factor of 1.000 means no adjustment. "
+        "Unknown ages and team defenses have no age adjustment."
+    )
+
+    def percent(value):
+        return "—" if value is None else f"{min(max(value, 0), 1):.0%}"
+
+    st.dataframe([
+        {
+            "Position": position, "Peak age": describe_peak(model),
+            "Persistence": percent(model["persistence"]), "Free-agent level": percent(model["replacement"]),
+            "Future-season weight": percent(model["future_weight"]),
+            "Consecutive-season comparisons": model["samples"],
+        }
+        for position, model in aging.items()
+    ], hide_index=True)
     st.caption(
         "Sleeper supplies rosters, ages and game stats. [DynastyProcess](https://github.com/dynastyprocess/data) "
         "supplies overall NFL picks and missing ages, matched by Sleeper ID. Fantasy ownership includes IR and taxi squads."
