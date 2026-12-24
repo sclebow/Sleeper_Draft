@@ -3,10 +3,100 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from dynasty import draft_profiles, dynasty_rankings, fit_retention
+from dynasty import DraftProfile, Trend, draft_profiles, dynasty_rankings, fit_retention, position_development
+from dynasty_data import HISTORY_YEARS, get_draft_profiles, past_history
 
 
 class DynastyTests(unittest.TestCase):
+    def setUp(self):
+        get_draft_profiles.clear()
+        past_history.clear()
+
+    def test_only_current_nfl_players_and_league_positions_are_valued(self):
+        players = {
+            pid: {"name": pid, "team": "LV", "positions": ["LB"], **detail}
+            for pid, detail in {
+                "dual": {"positions": ["LB", "WR"]}, "injured": {"injury": "IR"},
+                "retired": {"status": "Retired"}, "inactive": {"active": False},
+                "unsigned": {"team": "", "active": True}, "cut": {"status": "Released"},
+                "stale": {"active": True, "status": "Free Agent"},
+                "outside": {"positions": ["K"]}, "unknown": {"positions": []},
+            }.items()
+        }
+        week = {pid: 100 for pid in players}
+        week.update(dual=8, injured=5)
+        rankings, trends, aging = dynasty_rankings(
+            players, [{"roster_id": 1, "players": list(players)}], ["LB", "BN"], {},
+            [week, {"dual": 0}, {"dual": -2}], [], [],
+        )
+        table = rankings.set_index("Player")
+        self.assertEqual(set(table.index), {"dual", "injured"})
+        self.assertEqual(set(trends), {"LB"})
+        self.assertEqual(set(aging), {"LB"})
+        self.assertEqual(table.loc["dual", "Pos"], "LB")
+        self.assertEqual(table.loc["dual", "GP"], 2)
+        self.assertEqual(table.loc["dual", "Weighted Pts/G"], 3)
+        self.assertEqual(table.loc["dual", "Pos benchmark"], 3)
+
+    def test_longer_history_can_win_and_excludes_scores_beyond_the_best_window(self):
+        players = {"p": {"name": "p", "team": "TEN", "positions": ["QB"]}}
+        # Only the three-year window predicts 10 exactly from (4 + 4 + 4 + 28) / 4.
+        rankings, trends, _ = dynasty_rankings(
+            players, [{"roster_id": 1, "players": ["p"]}], ["QB"], {},
+            [{"p": 4}, {"p": 0}, {"p": 10}], [{"p": 4}], [{"p": 4}], [{"p": 28}], [{"p": 1}],
+        )
+        self.assertEqual(trends["QB"], Trend(3, 1, 1, 0))
+        self.assertEqual(rankings.iloc[0]["GP"], 5)
+        self.assertEqual(rankings.iloc[0]["Weighted Pts/G"], 10)
+        self.assertEqual(rankings.iloc[0]["Dynasty value"], 62.5)
+
+    def test_development_starts_at_draft_and_excludes_incomplete_cohorts(self):
+        players = {
+            pid: {"positions": [pos], "team": "", "active": False}
+            for pid, pos in [("early", "WR"), ("late", "WR"), ("never", "WR"), ("new", "WR"),
+                             ("other", "K"), ("veteran", "WR"), ("undrafted", "WR")]
+        }
+        profiles = {pid: DraftProfile(42, 27, 2022) for pid in players if pid != "veteran"}
+        profiles["new"] = DraftProfile(1, 22, 2025)
+        profiles["undrafted"] = DraftProfile(None, 25, 2022)
+        history = {
+            2022: [{"early": 11, "veteran": 10, "other": 40}],
+            2023: [{"early": 11, "veteran": 10, "late": 2}],
+            2024: [{"late": 10, "veteran": 10}],
+            2025: [{"new": 20, "late": 10, "veteran": 10}],
+        }
+        report = position_development(players, ["FLEX", "BN"], 1, profiles, history)
+        self.assertEqual(report["Position"].tolist(), ["WR"])
+        row = report.iloc[0]
+        self.assertEqual(row["Drafted"], 3)
+        self.assertEqual([row[f"Year {year}"] for year in range(1, 5)], [1, 0, 1, 0])
+        self.assertEqual(row["No breakout"], 1)
+        self.assertEqual(row["Median breakout year"], 2)
+        self.assertEqual(row["Year 2+ among breakouts"], 0.5)
+        history[2023] = []
+        self.assertTrue(position_development(players, ["WR"], 1, profiles, history).empty)
+
+    def test_development_page_uses_completed_seasons_and_league_starting_depth(self):
+        league = {"season": "2026", "roster_positions": ["WR", "WR"], "scoring_settings": {"rec": 1}}
+        players = {pid: {"positions": ["WR"]} for pid in ("first", "second", "pick")}
+        schedule = [{"week": 1, "status": "complete"}, {"week": 1, "status": "canceled"}]
+        with (
+            patch("season_data.get_league", return_value=(league, [{"roster_id": 1}], [])),
+            patch("season_data.get_players", return_value=players),
+            patch("dynasty_data.get_schedule", return_value=schedule),
+            patch("dynasty_data.get_week_points", side_effect=lambda year, week, settings: {
+                "first": 25, "second": 12, "pick": 15 if year == "2023" else 0,
+            }) as scores,
+            patch("requests.get") as get,
+        ):
+            get.return_value.content = b"sleeper_id,draft_ovr,age,draft_year\npick,42,25,2022\n"
+            app = AppTest.from_file("pages/6_Position_Development.py").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Year 2"], 1)
+            self.assertNotIn("2026", [call.args[0] for call in scores.call_args_list])
+            app.run()
+            self.assertEqual(scores.call_count, HISTORY_YEARS)
+
     def test_frequent_top_five_replacements_reduce_value_across_positions(self):
         players, scores = {}, {}
         rosters = [{"roster_id": i + 1, "players": []} for i in range(12)]
@@ -102,16 +192,16 @@ class DynastyTests(unittest.TestCase):
             "receiver": {"name": "receiver", "positions": ["WR"], "team": "LV"},
         }
         previous = [{"dual": 12, "runner": 50, "receiver": 20}]
-        current = [{"dual": 10, "runner": 10, "receiver": 0}, {"dual": 10, "runner": 10, "receiver": 10}]
+        current = [{"dual": 10, "runner": 10, "receiver": 2}, {"dual": 10, "runner": 10, "receiver": 11}]
         rankings, trends, aging = dynasty_rankings(
             players, [{"roster_id": 1, "players": list(players)}], ["RB", "WR", "FLEX"], {}, current, previous, []
         )
-        self.assertEqual(trends, {"RB": (0, 2), "WR": (1, 2)})
+        self.assertEqual(trends, {"RB": Trend(0, 0, 2, 0), "WR": Trend(1, 1, 2, 0.5)})
         dual = rankings.set_index("Player").loc["dual"]
         self.assertEqual(dual["Best pos"], "WR")
         self.assertEqual(dual["Weighted Pts/G"], 10.67)
-        # RB: 20 / 10 over 2 games → 2 / 5. WR: 32 / 10.67 over 3 games → 3 / 6.
-        self.assertEqual(dual["Dynasty value"], 50)
+        # RB: 20 / 10 over 2 games. WR: 32 / 11 over 3 games.
+        self.assertEqual(dual["Dynasty value"], 48.48)
         # Two short seasons are too little history to estimate aging.
         self.assertEqual(dual["Age factor"], 1)
         self.assertIsNone(aging["WR"]["peak"])
@@ -200,26 +290,26 @@ class DynastyTests(unittest.TestCase):
 
     def test_profiles_use_overall_pick_and_skip_ambiguous_ids(self):
         profiles = draft_profiles(
-            b"sleeper_id,draft_pick,draft_ovr,age\n"
-            b"9493,42,177,25.6\n5947,NA,NA,30\nNA,1,1,24\n133,1,55,32\n133,2,185,40\n"
+            b"sleeper_id,draft_pick,draft_ovr,age,draft_year\n"
+            b"9493,42,177,25.6,2023\n5947,NA,NA,30,2019\nNA,1,1,24,2024\n133,1,55,32,2010\n133,2,185,40,2002\n"
         )
-        self.assertEqual(profiles, {"9493": (177, 25), "5947": (None, 30)})
+        self.assertEqual(profiles, {"9493": DraftProfile(177, 25, 2023), "5947": DraftProfile(None, 30, 2019)})
 
     def test_draft_capital_and_recent_performance_change_value(self):
         players = {
             pid: {"name": pid, "positions": ["WR"], "team": "TEN", "age": 32 if pid == "older" else 23}
             for pid in ("young", "older", "declining", "early", "late")
         }
-        current = [{"young": 20, "older": 20, "declining": 0}] * 2
+        current = [{"young": 20, "older": 20, "declining": 1}] * 2
         previous = [{"young": 0, "older": 0, "declining": 20}]
-        profiles = {"early": (5, 23), "late": (105, 23)}
+        profiles = {"early": DraftProfile(5, 23, 2026), "late": DraftProfile(105, 23, 2026)}
         rankings, *_ = dynasty_rankings(
             players, [{"roster_id": 1, "players": list(players)}], ["FLEX", "SUPER_FLEX"], profiles, current, previous, []
         )
         rankings = rankings.set_index("Player")
         self.assertEqual(len(rankings), 5)
         self.assertEqual(rankings.loc["young", "Weighted Pts/G"], 20)
-        self.assertEqual(rankings.loc["young", "GP"], 3)
+        self.assertEqual(rankings.loc["young", "GP"], 2)
         values = rankings["Dynasty value"]
         # Too little history to fit an age curve, so age alone doesn't separate them.
         self.assertEqual(values["young"], values["older"])
@@ -234,22 +324,22 @@ class DynastyTests(unittest.TestCase):
         }
         older = [{"qb": 10, "rb": 20, "wr": 10}]
         previous = [{"qb": 20, "rb": 20}]
-        current = [{"qb": 5, "rb": 0, "wr": 20}, {}, {"qb": 10, "rb": 0}]
+        current = [{"qb": 5, "rb": 1, "wr": 20}, {}, {"qb": 10, "rb": 1}]
         rankings, trends, _ = dynasty_rankings(
             players, [{"roster_id": 1}], ["SUPER_FLEX"], {}, current, previous, older
         )
-        # (5 + .5 * 20 + .25 * 10) / (1 + .5 + .25) predicts the second QB game exactly.
-        self.assertEqual(trends, {"QB": (0.5, 1), "RB": (0, 1), "WR": (1, 0)})
+        # Both one and two prior years predict the QB game exactly. Prefer the shorter window.
+        self.assertEqual(trends, {"QB": Trend(1, 0.5, 1, 0), "RB": Trend(0, 0, 1, 0), "WR": Trend(1, 1, 0, None)})
         table = rankings.set_index("Player")
-        self.assertEqual(table["Weighted Pts/G"].to_dict(), {"qb": 10, "rb": 0, "wr": 15})
-        self.assertEqual(table.loc["qb", "GP"], 4)
+        self.assertEqual(table["Weighted Pts/G"].to_dict(), {"qb": 10, "rb": 1, "wr": 20})
+        self.assertEqual(table.loc["qb", "GP"], 3)
 
     def test_prior_seasons_train_before_week_one_and_new_games_can_change_the_fit(self):
         older, previous = [{"qb": 20}], [{"qb": 5}, {"qb": 10}]
         before = fit_retention([older, previous, []], {"qb": ["QB"]})
-        after = fit_retention([older, previous, [{"qb": 0}, {"qb": 0}]], {"qb": ["QB"]})
-        self.assertEqual(before["QB"], (0.5, 1))
-        self.assertEqual(after["QB"], (0, 2))
+        after = fit_retention([older, previous, [{"qb": -10}, {"qb": 0}, {"qb": -10}]], {"qb": ["QB"]})
+        self.assertEqual(before["QB"], Trend(1, 0.5, 1, 0))
+        self.assertEqual(after["QB"], Trend(0, 0, 2, 2.5))
 
     def test_live_results_refit_only_after_each_game_is_final(self):
         league = {"season": "2026", "roster_positions": ["QB"], "scoring_settings": {"pass_td": 4}}
@@ -260,29 +350,30 @@ class DynastyTests(unittest.TestCase):
             {"week": 2, "status": "complete", "home": "TEN", "away": "KC"},
             {"week": 2, "status": "in_progress", "home": "NYJ", "away": "BUF"},
         ]
-        recent = {"a": ("KC", 10), "b": ("BUF", 0)}
-        weeks = {"2024": {"a": 10}, "2025": {"a": 20, "b": 20}, "2026": {"a": 5, "b": 0}}
+        recent = {"a": ("KC", 10), "b": ("BUF", 1)}
+        weeks = {"2024": {"a": 10}, "2025": {"a": 20, "b": 20}, "2026": {"a": 5, "b": 1}}
         with (
+            patch("dynasty_data.HISTORY_YEARS", 2),
             patch("season_data.get_league", return_value=(league, [{"roster_id": 1}], [])),
             patch("season_data.get_players", return_value=players),
-            patch("season_data.get_schedule", side_effect=lambda year: schedule if year == "2026" else schedule[:1]),
-            patch("season_data.get_week_points", side_effect=lambda year, week, settings: weeks[year]),
-            patch("season_data.get_recent_matchup_points", return_value=recent),
+            patch("dynasty_data.get_schedule", side_effect=lambda year: schedule if year == "2026" else schedule[:1]),
+            patch("dynasty_data.get_week_points", side_effect=lambda year, week, settings: weeks[year]),
+            patch("dynasty_data.get_recent_matchup_points", return_value=recent),
             patch("requests.get") as get,
         ):
-            get.return_value.content = b"sleeper_id,draft_ovr,age\na,40,21\n"
+            get.return_value.content = b"sleeper_id,draft_ovr,age,draft_year\na,40,21,2026\n"
             app = AppTest.from_file("pages/5_Dynasty_Values.py").run()
-            self.assertEqual(app.dataframe[2].value.iloc[0]["2025"], "50%")
+            self.assertEqual(app.dataframe[2].value.iloc[0]["Annual weight"], "50%")
             self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "GP"], 2)
             schedule[-1]["status"] = "complete"
             app.run()
-            self.assertEqual(app.dataframe[2].value.iloc[0]["2025"], "0%")
-            self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "GP"], 3)
+            self.assertEqual(app.dataframe[2].value.iloc[0]["Prior years"], 0)
+            self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "Weighted Pts/G"], 1)
 
     def test_filters_intersect_without_changing_global_ranks(self):
         players = {
             pid: {"name": pid, "positions": ["DL", "LB"], "team": team, "age": 26}
-            for pid, team in [("starter", "TEN"), ("rookie", "LV"), ("injured", ""), ("free", "LV")]
+            for pid, team in [("starter", "TEN"), ("rookie", "LV"), ("injured", "TEN"), ("free", "LV")]
         }
         rosters = [
             {"roster_id": 1, "owner_id": "a", "players": ["starter"], "taxi": ["rookie"]},
@@ -298,16 +389,17 @@ class DynastyTests(unittest.TestCase):
         with (
             patch("season_data.get_league", return_value=(league, rosters, users)),
             patch("season_data.get_players", return_value=players),
-            patch("season_data.get_schedule", return_value=schedule),
-            patch("season_data.get_recent_matchup_points", return_value=recent) as latest,
-            patch("season_data.get_week_points", return_value={"starter": 15, "free": 10}) as scores,
+            patch("dynasty_data.get_schedule", side_effect=lambda year: schedule if year == "2026" else schedule[:1]),
+            patch("dynasty_data.get_recent_matchup_points", return_value=recent) as latest,
+            patch("dynasty_data.get_week_points", return_value={"starter": 15, "free": 10}) as scores,
             patch("requests.get") as get,
         ):
-            get.return_value.content = b"sleeper_id,draft_ovr,age\nrookie,40,21\n"
+            get.return_value.content = b"sleeper_id,draft_ovr,age,draft_year\nrookie,40,21,2026\n"
             app = AppTest.from_file("pages/5_Dynasty_Values.py").run()
             self.assertFalse(app.exception)
             latest.assert_called_once_with("2026", 1, league["scoring_settings"])
-            self.assertEqual([call.args[:2] for call in scores.call_args_list], [("2025", 1), ("2024", 1)])
+            self.assertEqual([call.args[:2] for call in scores.call_args_list],
+                             [(str(2026 - year), 1) for year in range(1, HISTORY_YEARS + 1)])
             table = app.dataframe[0].value.set_index("Player")
             self.assertEqual(len(table), 4)
             self.assertEqual(table.loc["rookie", "Fantasy Team"], "Wolves (Coach)")

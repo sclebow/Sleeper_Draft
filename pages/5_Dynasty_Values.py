@@ -7,72 +7,15 @@ from dynasty import (
     MIN_AGE_SAMPLES,
     MIN_SEASON_GAMES,
     TIER_MINIMUMS,
-    draft_profiles,
     dynasty_rankings,
 )
+from dynasty_data import HISTORY_YEARS, get_draft_profiles, historical_seasons, scoring_history
 from league_config import DEFAULT_LEAGUE_ID
-from season_analysis import completed_weeks
-from season_data import (
-    get_league,
-    get_players,
-    get_recent_matchup_points,
-    get_schedule,
-    get_week_points,
-    roster_labels,
-)
-from top_scorers import TIMEOUT
+from season_data import get_league, get_players, roster_labels
 
 
 st.set_page_config(page_title="Dynasty Values", layout="wide")
 st.title("Dynasty Values")
-
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def get_draft_profiles():
-    response = requests.get(
-        "https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_playerids.csv",
-        timeout=TIMEOUT,
-    )
-    response.raise_for_status()
-    return draft_profiles(response.content)
-
-
-def scoring_history(season, scoring, live=False):
-    schedule = get_schedule(season)
-    weeks = set(completed_weeks(schedule))
-    recent = set()
-    if live:
-        finals = {game["week"] for game in schedule if game["status"] == "complete"}
-        if finals:
-            recent = (finals - weeks) | {max(finals)}
-    history = []
-    for week in sorted(weeks | recent):
-        if week in recent:
-            # An opponent identifies the game even if the player has since changed teams.
-            finished = {
-                team for game in schedule if game["week"] == week and game["status"] == "complete"
-                for team in (game["home"], game["away"])
-            }
-            try:
-                results = get_recent_matchup_points(season, week, scoring)
-            except (requests.RequestException, ValueError) as error:
-                st.warning(f"Skipping {season} week {week} until Sleeper updates: {error}")
-                continue
-            scores = {pid: score for pid, (opponent, score) in results.items() if opponent in finished}
-            if not scores:
-                st.warning(f"Waiting for final stats for {season} week {week}.")
-                continue
-        else:
-            scores = get_week_points(season, week, scoring)
-            if not scores:
-                raise ValueError(f"Missing weekly stats for week {week}.")
-        history.append(scores)
-    return history
-
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def past_history(season, scoring):
-    return scoring_history(season, scoring)
 
 
 @st.fragment(run_every=60)
@@ -85,38 +28,33 @@ def show_rankings():
         except (requests.RequestException, ValueError) as error:
             st.warning(f"NFL draft data unavailable. No draft credit included: {error}")
             profiles = {}
-        histories = []
+        scoring = league["scoring_settings"]
         with st.spinner("Comparing player production and NFL draft capital..."):
-            for year in (season, season - 1, season - 2):
-                try:
-                    if year == season:
-                        scores = scoring_history(str(year), league["scoring_settings"], live=True)
-                    else:
-                        scores = past_history(str(year), league["scoring_settings"])
-                except (requests.RequestException, ValueError) as error:
-                    st.warning(f"Excluding {year} because scoring history is incomplete: {error}")
-                    scores = []
-                histories.append(scores)
-        if not any(histories) and not profiles:
+            try:
+                current = scoring_history(str(season), scoring, live=True)
+            except (requests.RequestException, ValueError) as error:
+                st.warning(f"Excluding {season} because scoring history is incomplete: {error}")
+                current = []
+            history = historical_seasons(season, scoring)
+        if not current and not any(history.values()) and not profiles:
             raise ValueError("No scoring or draft history available.")
         rankings, trends, aging = dynasty_rankings(
-            get_players(), rosters, league["roster_positions"], profiles, *histories
+            get_players(), rosters, league["roster_positions"], profiles, current, *history.values()
         )
     except (requests.RequestException, ValueError) as error:
         st.error(f"Could not load dynasty values: {error}")
         return
 
     st.caption(
-        "Checks Sleeper every minute for final scores. Filters preserve overall ranks and tiers. "
-        "Weeks with results: " + " · ".join(
-            f"{season - lag}: {len(history)}" for lag, history in enumerate(histories)
-        )
+        f"{season}: {len(current)} weeks with results · {sum(bool(year) for year in history.values())} "
+        "prior seasons available · Checks for final scores every minute. Only league-eligible players "
+        "on NFL teams are shown. Filters preserve overall ranks and tiers."
     )
     show_table(rankings, roster_labels(rosters, users))
     with st.expander("Which positions are easiest to replace?"):
         show_waivers(aging, len(rosters))
     with st.expander("How dynasty value is estimated"):
-        show_model(season, trends, aging, len(rosters))
+        show_model(trends, aging, len(rosters))
 
 
 def show_table(rankings, labels):
@@ -207,19 +145,22 @@ def describe_peak(model):
     return f"After {high:g}" if model["peak"] > high else f"{model['peak']:.1f}"
 
 
-def show_model(season, trends, aging, team_count):
+def show_model(trends, aging, team_count):
     st.write(
         "For each position, we replay past games in order and predict each player's next score "
-        "from earlier games only. We choose the annual weight from 0% to 100% with the lowest "
-        "mean absolute error. Each season back applies the weight again. Ties favor more history; "
-        "without comparisons, all games count equally. Byes and missed games don't count."
+        f"from earlier games only. We test zero to {HISTORY_YEARS} prior seasons with "
+        "annual weights from 1% to 100%. We use the fewest prior years that minimize mean absolute "
+        "error on the same targets. Each year back applies the weight again; earlier years are excluded. "
+        "Without comparisons we include one prior season at full weight. Byes, missed games and "
+        "zero-point games are skipped. Negative scores count."
     )
     st.dataframe([
         {
-            "Position": position, str(season): "100%", str(season - 1): f"{rate:.0%}",
-            str(season - 2): f"{rate**2:.2%}", "Next-game comparisons": samples,
+            "Position": position, "Prior years": trend.years,
+            "Annual weight": percent(trend.rate), "Next-game comparisons": trend.samples,
+            "Mean absolute error": round(trend.error, 2) if trend.error is not None else None,
         }
-        for position, (rate, samples) in trends.items()
+        for position, trend in trends.items()
     ], hide_index=True)
     st.write(
         "This is a relative score, not a trade price. A score of 100 represents the production "
@@ -227,7 +168,8 @@ def show_model(season, trends, aging, team_count):
         f"Each position's benchmark is the combined weighted points per game of its top {team_count} "
         "players by weighted total points. We compare players only with others at the same position, "
         "never with a flex pool. Best pos shows which position gives the highest value after all "
-        "adjustments. Weighted Pts/G and Pos benchmark use that position. GP counts each game once."
+        "adjustments. Weighted Pts/G and Pos benchmark use that position. GP counts nonzero games "
+        "in the selected window once. Players without scoring history can still earn draft credit."
     )
     st.write(
         f"NFL draft capital counts as {DRAFT_GAMES} current-season games at 64 / (63 + overall pick) of the benchmark. "
