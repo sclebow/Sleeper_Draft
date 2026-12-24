@@ -7,6 +7,57 @@ from dynasty import draft_profiles, dynasty_rankings, fit_retention
 
 
 class DynastyTests(unittest.TestCase):
+    def test_position_leaders_have_equal_value_despite_different_scoring_scales(self):
+        players = {
+            pid: {"name": pid, "positions": [pos], "team": "TEN"}
+            for pid, pos in [("qb", "QB"), ("other", "QB"), ("k", "K")]
+        }
+        history = [{"qb": 30, "other": 15, "k": 8}] * 12
+        rankings, _ = dynasty_rankings(players, [{"roster_id": 1}], ["QB", "K"], {}, history, [], [])
+        table = rankings.set_index("Player")
+        self.assertEqual(table["Dynasty value"].to_dict(), {"qb": 80, "k": 80, "other": 40})
+        self.assertEqual(table["Pos benchmark"].to_dict(), {"qb": 30, "other": 30, "k": 8})
+
+    def test_dual_position_uses_best_peer_group_regardless_of_order_or_flex_slots(self):
+        players = {
+            "lb": {"name": "lb", "positions": ["LB"], "team": "TEN"},
+            "dl": {"name": "dl", "positions": ["DL"], "team": "TEN"},
+        }
+        history = [{"lb": 20, "dl": 8, "dual": 10}] * 12
+        for positions, slots in [
+            (["LB", "DL"], ["LB", "DL"]),
+            (["DL", "LB"], ["IDP_FLEX"]),
+            (["IDP_FLEX", "LB", "DL", "LB"], ["LB", "DL", "IDP_FLEX", "IDP_FLEX"]),
+        ]:
+            with self.subTest(positions=positions, slots=slots):
+                players["dual"] = {"name": "dual", "positions": positions, "team": "LV"}
+                rankings, trends = dynasty_rankings(players, [{"roster_id": 1}], slots, {}, history, [], [])
+                self.assertEqual(set(trends), {"DL", "LB"})
+                self.assertEqual(len(rankings), 3)
+                table = rankings.set_index("Player")
+                self.assertEqual(table.loc["dual", "Best pos"], "DL")
+                self.assertEqual(table.loc["dual", "Dynasty value"], 80)
+                self.assertEqual(table.loc["dual", "Tier"], "1 - Elite")
+                self.assertEqual(table.loc["dual", "GP"], 12)
+                self.assertEqual(table.loc["dl", "Dynasty value"], 64)
+
+    def test_each_position_uses_its_own_history_and_age_curve(self):
+        players = {
+            "dual": {"name": "dual", "positions": ["RB", "WR"], "team": "TEN", "age": 28},
+            "runner": {"name": "runner", "positions": ["RB"], "team": "LV"},
+            "receiver": {"name": "receiver", "positions": ["WR"], "team": "LV"},
+        }
+        previous = [{"dual": 12, "runner": 50, "receiver": 20}]
+        current = [{"dual": 10, "runner": 10, "receiver": 0}, {"dual": 10, "runner": 10, "receiver": 10}]
+        rankings, trends = dynasty_rankings(
+            players, [{"roster_id": 1}], ["RB", "WR", "FLEX"], {}, current, previous, []
+        )
+        self.assertEqual(trends, {"RB": (0, 2), "WR": (1, 2)})
+        dual = rankings.set_index("Player").loc["dual"]
+        self.assertEqual(dual["Best pos"], "WR")
+        self.assertEqual(dual["Weighted Pts/G"], 10.67)
+        self.assertEqual(dual["Dynasty value"], 33.33)
+
     def test_tiers_use_displayed_values_and_keep_tied_players_together(self):
         players = {
             pid: {"name": pid, "positions": ["QB"], "team": "TEN"}
@@ -67,8 +118,8 @@ class DynastyTests(unittest.TestCase):
 
     def test_prior_seasons_train_before_week_one_and_new_games_can_change_the_fit(self):
         older, previous = [{"qb": 20}], [{"qb": 5}, {"qb": 10}]
-        before = fit_retention([older, previous, []], {"qb": "QB"})
-        after = fit_retention([older, previous, [{"qb": 0}, {"qb": 0}]], {"qb": "QB"})
+        before = fit_retention([older, previous, []], {"qb": ["QB"]})
+        after = fit_retention([older, previous, [{"qb": 0}, {"qb": 0}]], {"qb": ["QB"]})
         self.assertEqual(before["QB"], (0.5, 1))
         self.assertEqual(after["QB"], (0, 2))
 

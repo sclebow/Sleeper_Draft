@@ -140,8 +140,8 @@ def show_table(rankings, labels):
     st.dataframe(
         rankings, hide_index=True,
         column_order=[
-            "Rank", "Player", "Tier", "Dynasty value", "Pos", "NFL Team", "Fantasy Team",
-            "Age", "NFL pick", "GP", "Weighted Pts/G",
+            "Rank", "Player", "Tier", "Dynasty value", "Pos", "Best pos", "NFL Team", "Fantasy Team",
+            "Age", "NFL pick", "GP", "Weighted Pts/G", "Pos benchmark",
         ],
     )
 
@@ -163,9 +163,10 @@ def show_model(season, trends, team_count):
     st.write(
         "This is a relative score, not a trade price. A score of 100 represents the production "
         "of a top player at the position before age and draft adjustments. Scores can exceed 100. "
-        f"Each position's benchmark is the combined points per game of its top {team_count} "
-        "players by weighted total points. Multi-position players use their first "
-        "eligible position. GP is unweighted."
+        f"Each position's benchmark is the combined weighted points per game of its top {team_count} "
+        "players by weighted total points. We compare players only with others at the same position, "
+        "never with a flex pool. Best pos shows which position gives the highest value after age and "
+        "draft adjustments. Weighted Pts/G and Pos benchmark use that position. GP counts each game once."
     )
     st.write(
         f"NFL draft capital counts as {DRAFT_GAMES} current-season games at 64 / (63 + overall pick) of the benchmark. "
