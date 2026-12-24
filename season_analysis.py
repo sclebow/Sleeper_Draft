@@ -20,6 +20,31 @@ def completed_weeks(schedule):
     return sorted(weeks - unfinished)
 
 
+def depth_totals(schedule, weekly_matchups, players):
+    """Use weekly scoring rank as a proxy for depth, not today's NFL depth chart."""
+    teams = {}
+    for game in schedule:
+        if game["status"] == "complete":
+            week, home, away = game["week"], game["home"], game["away"]
+            teams[week, home] = away
+            teams[week, away] = home
+
+    totals = defaultdict(Counter)
+    for week, results in weekly_matchups.items():
+        scores = defaultdict(list)
+        for pid, (opponent, points) in results.items():
+            team = teams.get((week, opponent))
+            if not team or pid not in players or not players[pid]["positions"]:
+                continue
+            # Negative points cannot represent a share of the team's production.
+            if points > 0:
+                scores[team, players[pid]["positions"][0]].append(points)
+        for key, values in scores.items():
+            for rank, points in enumerate(sorted(values, reverse=True), start=1):
+                totals[key][rank] += points
+    return dict(totals)
+
+
 def starter_limits(roster_positions, team_count):
     """Flex pools include the dedicated starters who can also fill that flex."""
     starters = lineup_slots(roster_positions)

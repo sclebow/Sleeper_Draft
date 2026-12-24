@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from lineup import optimal_starters, suggest_free_agents, suggest_lineup
 from season_analysis import (
@@ -10,6 +11,7 @@ from season_analysis import (
     prediction_windows,
     starter_limits,
 )
+from top_scorers import fetch_players
 
 
 PLAYERS = {
@@ -112,6 +114,83 @@ class PointsAllowedTests(unittest.TestCase):
         schedule = [{"week": 1, "home": "BUF", "away": "KC", "status": "complete"}]
         with self.assertRaisesRegex(ValueError, "KC in week 1"):
             points_allowed(schedule, {1: {"runner": ("BUF", 8)}}, PLAYERS, "FLEX")
+
+
+class DepthChartTests(unittest.TestCase):
+    schedule = [
+        {"week": 1, "home": "LV", "away": "TEN", "status": "complete"},
+        {"week": 2, "home": "TEN", "away": "LV", "status": "pre_game"},
+    ]
+
+    def test_returning_starter_changes_superflex_and_free_agent_picks(self):
+        directory = {
+            "starter": {"position": "QB", "team": "LV", "depth_chart_order": 1},
+            "backup": {"fantasy_positions": ["QB"], "team": "LV", "depth_chart_order": 2},
+            "other": {"position": "QB", "team": "TEN", "depth_chart_order": 1},
+        }
+        # Both quarterbacks recorded points when the starter left mid-game.
+        history = {1: {"starter": ("TEN", 6), "backup": ("TEN", 30), "other": ("LV", 12)}}
+        roster = {"players": ["backup", "other"]}
+        other_roster = {"players": ["starter"]}
+        for injury, expected in [("Out", "backup"), (None, "other")]:
+            with self.subTest(injury=injury):
+                directory["starter"]["injury_status"] = injury
+                with patch("top_scorers._get_json", return_value=directory):
+                    players = fetch_players()
+                lineup = suggest_lineup(roster, players, ["SUPER_FLEX"], 2, self.schedule, 2, history, [])
+                adds = suggest_free_agents([other_roster], players, ["QB"], self.schedule, 2, history, 2)
+                self.assertEqual(lineup[0]["Player"], expected)
+                self.assertEqual(adds["QB"][0]["Player"], expected)
+                backup = next(row for row in adds["QB"] if row["Player"] == "backup")
+                self.assertEqual(backup["Avg pts"], 30)
+                if injury:
+                    self.assertEqual(backup["Role avg"], 30)
+                else:
+                    self.assertEqual(backup["Role avg"], 6)
+                    self.assertEqual(backup["Projected"], 7.5)
+
+    def test_team_rates_use_all_prior_weeks_and_the_team_at_game_time(self):
+        players = {
+            pid: {"name": pid, "team": team, "positions": ["QB"], "depth_chart_order": rank}
+            for pid, team, rank in [
+                ("lv1", "LV", 1), ("lv2", "LV", 2), ("ten1", "TEN", 1),
+                ("ten2", "TEN", 2), ("traded", "TEN", None),
+            ]
+        }
+        players["rb"] = {"name": "rb", "team": "LV", "positions": ["RB"]}
+        schedule = [
+            {"week": w, "home": "LV", "away": "TEN", "status": "complete" if w < 3 else "pre_game"}
+            for w in range(1, 4)
+        ]
+        history = {
+            1: {"traded": ("TEN", 30), "rb": ("TEN", 25), "ten1": ("LV", 10), "ten2": ("LV", 5)},
+            2: {"lv1": ("TEN", 20), "lv2": ("TEN", 5), "ten1": ("LV", 10), "ten2": ("LV", 5)},
+            3: {"lv1": ("TEN", 40), "lv2": ("TEN", 40), "ten1": ("LV", 40)},
+        }
+        adds = suggest_free_agents(
+            [{"players": ["lv1", "ten1", "traded"]}], players, ["QB"], schedule, 3, history, 2
+        )
+        # Same 5-point average, but LV's second QBs earned 5/50 vs. TEN's 10/20.
+        self.assertEqual({row["Player"]: row["Role avg"] for row in adds["QB"]}, {"lv2": 0.5, "ten2": 2.5})
+
+    def test_only_missing_teammates_in_the_same_nfl_role_reduce_shared_workloads(self):
+        directory = {
+            pid: {"position": "WR", "team": "LV", "depth_chart_position": role, "depth_chart_order": rank}
+            for pid, role, rank in [
+                ("starter", "LWR", 1), ("shared", "LWR", 2), ("fill_in", "LWR", "3"),
+                ("slot", "SWR", 2), ("unknown", "LWR", None),
+            ]
+        }
+        with patch("top_scorers._get_json", return_value=directory):
+            players = fetch_players()
+        # The fill-in played for a different team that week.
+        history = {1: {
+            "starter": ("TEN", 24), "shared": ("TEN", 12), "fill_in": ("LV", 12),
+            "slot": ("LV", 12), "unknown": ("TEN", 3),
+        }}
+        adds = suggest_free_agents([{"players": []}], players, ["FLEX"], self.schedule, 2, history, 5)
+        averages = {row["Player"]: row["Role avg"] for row in adds["FLEX"]}
+        self.assertEqual(averages, {"starter": 24, "shared": 12, "fill_in": 1.5, "slot": 12, "unknown": 3})
 
 
 class FreeAgentTests(unittest.TestCase):

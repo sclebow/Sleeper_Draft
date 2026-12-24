@@ -2,7 +2,7 @@ import requests
 import streamlit as st
 
 from league_config import DEFAULT_LEAGUE_ID
-from lineup import suggest_free_agents
+from lineup import DEPTH_NOTE, suggest_free_agents
 from season_data import get_league, get_matchup_points, get_players, projection_week
 from top_scorers import slot_label
 
@@ -17,6 +17,7 @@ try:
         "Ranked by projected points using your league's scoring, the best lookback for each "
         "player's position, and the opponent's points allowed. Season averages fill gaps in recent games."
     )
+    st.caption(DEPTH_NOTE)
     st.caption(
         "Only unrostered players with scoring history and a game still to start are shown. "
         "Check waivers and late injury updates in Sleeper before making an add."

@@ -2,7 +2,7 @@ import requests
 import streamlit as st
 
 from league_config import DEFAULT_LEAGUE_ID
-from lineup import LOCKED_STATUSES, suggest_lineup
+from lineup import DEPTH_NOTE, LOCKED_STATUSES, suggest_lineup
 from season_data import (
     get_league,
     get_matchup_points,
@@ -47,6 +47,7 @@ st.caption(
     "Suggestions only. Players whose games have started stay locked. Bye weeks, reserve and taxi "
     "players, unavailable or doubtful players, and players without a scored game are excluded."
 )
+st.caption(DEPTH_NOTE)
 if any(row["Player"] == "Unfilled" for row in rows):
     st.warning("Some slots have no remaining eligible player with scoring history.")
 st.dataframe(rows, hide_index=True)

@@ -44,7 +44,7 @@ def fetch_nfl_state():
 
 
 def fetch_players():
-    """Return {player_id: {name, positions, team}} for every NFL player and team defense."""
+    """Return NFL player and team-defense details keyed by Sleeper ID."""
     players = {}
     for player_id, player in _get_json("players/nfl").items():
         positions = player.get("fantasy_positions") or [player.get("position")]
@@ -56,6 +56,8 @@ def fetch_players():
             "status": player.get("status"),
             "injury": player.get("injury_status"),
             "active": player.get("active"),
+            "depth_chart_position": player.get("depth_chart_position") or player.get("position"),
+            "depth_chart_order": player.get("depth_chart_order"),
         }
     return players
 

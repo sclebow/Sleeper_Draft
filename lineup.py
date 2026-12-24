@@ -1,14 +1,22 @@
 """Current-week projections for rostered players and free agents."""
 
+from collections import defaultdict
 from statistics import mean
 
 from scipy.optimize import linear_sum_assignment
 
-from season_analysis import best_lookbacks, points_allowed, prediction_windows, starter_limits
+from season_analysis import best_lookbacks, depth_totals, points_allowed, prediction_windows, starter_limits
 from top_scorers import eligible_positions, lineup_slots, slot_label
 
 LOCKED_STATUSES = {"in_progress", "complete"}
-UNAVAILABLE = {"Inactive", "Injured Reserve", "Suspended", "Out", "IR", "PUP", "Doubtful", "NFI"}
+UNAVAILABLE = {"Inactive", "Injured Reserve", "Suspended", "Sus", "Out", "IR", "PUP", "Doubtful", "NFI"}
+DEPTH_NOTE = (
+    "Role avg uses Sleeper's daily depth chart and positive fantasy points from completed weeks "
+    "this season. Weekly scoring rank estimates past roles: QB2, for example, "
+    "uses the team's total second-highest QB scores divided by its total top QB scores. "
+    "Outside QB and kicker, only games missed by teammates now ahead are adjusted. "
+    "Unlisted players and positions without team history keep their average."
+)
 
 
 def optimal_starters(slots, players, projections):
@@ -68,6 +76,14 @@ def week_games(schedule, week):
     return games
 
 
+def is_available(player):
+    return (
+        player.get("active") is not False
+        and player.get("status") not in UNAVAILABLE
+        and player.get("injury") not in UNAVAILABLE
+    )
+
+
 def available_players(player_ids, players, games):
     for pid in player_ids:
         if pid not in players:
@@ -76,9 +92,63 @@ def available_players(player_ids, players, games):
         game = games.get(player["team"])
         if not game or game[1] not in ("pre_game", "scheduled"):
             continue
-        if player.get("active") is False or player.get("status") in UNAVAILABLE or player.get("injury") in UNAVAILABLE:
+        if is_available(player):
+            yield pid, game[0]
+
+
+def active_depth_chart(players):
+    """Group the full NFL directory by actual role, not fantasy eligibility or ownership."""
+    groups = defaultdict(dict)
+    for pid, player in players.items():
+        team = player.get("team")
+        order = player.get("depth_chart_order")
+        if not team or not order or isinstance(order, bool) or not is_available(player):
             continue
-        yield pid, game[0]
+        role = player.get("depth_chart_position")
+        if not role and len(player["positions"]) == 1:
+            role = player["positions"][0]
+        if isinstance(order, str) and order.isdecimal():
+            order = int(order)
+        if not role or not isinstance(order, (int, float)) or order < 1 or order % 1 != 0:
+            continue
+        groups[team, role][pid] = int(order)
+
+    chart = {}
+    for (_, role), teammates in groups.items():
+        for pid, order in teammates.items():
+            ahead = [other for other, rank in teammates.items() if rank < order]
+            chart[pid] = (role, order, ahead)
+    return chart
+
+
+def role_average(pid, chart, weeks, matchups, base, totals):
+    """Estimate how much of the scoring average carries over to the current role."""
+    if pid not in chart:
+        return "Unlisted", base
+    role, order, ahead = chart[pid]
+    label = f"{role}{order}"
+    if not ahead:
+        if order > 1:
+            label += " (first available)"
+        return label, base
+    if not totals:
+        return label, base
+
+    rank = 1 + len(ahead)
+    production = totals.get(rank, 0)
+    if role in {"QB", "K", "PK"}:
+        # Both QBs can register a game when one leaves early. That isn't a timeshare.
+        return label, base * production / totals[1]
+
+    # Scale each game's production from the role then to the role now.
+    adjusted = []
+    for week in weeks:
+        results = matchups[week]
+        opponent, score = results[pid]
+        played = sum(other in results and results[other][0] == opponent for other in ahead)
+        previous = totals.get(1 + played, 0)
+        adjusted.append(score * production / previous if previous and played < len(ahead) else score)
+    return label, mean(adjusted)
 
 
 def project_players(candidates, players, limits, schedule, week, matchups):
@@ -88,6 +158,8 @@ def project_players(candidates, players, limits, schedule, week, matchups):
     }
     prior_games = [game for game in schedule if game["week"] in history]
     windows = best_lookbacks(prediction_windows(history, players, list(limits), limits))
+    chart = active_depth_chart(players)
+    team_totals = depth_totals(prior_games, matchups, players)
     factors = {}
     details = {}
     for pid, opponent in candidates:
@@ -98,26 +170,31 @@ def project_players(candidates, players, limits, schedule, week, matchups):
             continue
         position = min(eligible, key=lambda slot: len(eligible_positions(slot)))
         lookback = windows.get(position)
-        scores = [
-            points[pid] for w, points in history.items()
+        weeks = [
+            w for w, points in history.items()
             if pid in points and (not lookback or w >= week - lookback)
         ]
-        if not scores:
+        if not weeks:
             lookback = None
-            scores = [points[pid] for points in history.values() if pid in points]
-        if not scores:
+            weeks = [w for w, points in history.items() if pid in points]
+        if not weeks:
             continue
 
         if position not in factors:
             rankings = points_allowed(prior_games, matchups, players, position)
             factors[position] = matchup_factors(rankings)
         factor = factors[position].get(opponent, 1)
-        base = mean(scores)
+        base = mean(history[w][pid] for w in weeks)
+        player = players[pid]
+        totals = team_totals.get((player["team"], player["positions"][0]))
+        depth, adjusted = role_average(pid, chart, weeks, matchups, base, totals)
         details[pid] = {
+            "NFL depth": depth,
             "Lookback": f"{lookback} wk" if lookback else "Season",
             "Avg pts": round(base, 2),
+            "Role avg": round(adjusted, 2),
             "Matchup": f"{factor - 1:+.1%}",
-            "Projected": round(base + abs(base) * (factor - 1), 2),
+            "Projected": round(adjusted + abs(adjusted) * (factor - 1), 2),
         }
     return details
 
