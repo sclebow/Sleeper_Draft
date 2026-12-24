@@ -8,7 +8,7 @@ from scipy.optimize import linear_sum_assignment
 from season_analysis import (
     best_lookbacks, depth_totals, points_allowed, prediction_windows, primary_position, starter_limits,
 )
-from top_scorers import eligible_positions, lineup_slots, on_nfl_roster, roster_player_ids, slot_label
+from top_scorers import eligible_positions, lineup_slots, on_nfl_roster, roster_player_ids, scoring_trend, slot_label
 
 LOCKED_STATUSES = {"in_progress", "complete"}
 UNAVAILABLE = {"Inactive", "Injured Reserve", "Suspended", "Sus", "Out", "IR", "PUP", "Doubtful", "NFI"}
@@ -203,6 +203,7 @@ def project_players(candidates, players, limits, schedule, week, matchups):
             "Role avg": round(adjusted, 2),
             "Matchup": f"{factor - 1:+.1%}",
             "Projected": round(adjusted + abs(adjusted) * (factor - 1), 2),
+            **scoring_trend([history[w].get(pid) for w in sorted(history)]),
         }
     return details
 

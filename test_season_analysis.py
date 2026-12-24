@@ -12,6 +12,7 @@ from season_analysis import (
     starter_limits,
 )
 from top_scorers import fetch_players, week_points
+from trends import lineup_history
 
 
 PLAYERS = {
@@ -22,6 +23,14 @@ PLAYERS = {
 
 
 class PredictionTests(unittest.TestCase):
+    def test_weekly_trends_use_the_ranking_window_and_preserve_byes_and_zeroes(self):
+        players = {"a": {"positions": ["WR"], "team": "LV", "name": "A"}}
+        history = {5: {"a": -2}, 1: {"a": 100}, 4: {"a": 0}, 3: {}, 2: {"a": 8}}
+        ranked = position_rankings(history, players, {}, {"WR": 4, "FLEX": 1}, 1)
+        self.assertEqual(ranked["WR"].iloc[0]["Scores"], [8, None, 0, -2])
+        self.assertEqual(ranked["WR"].iloc[0]["Last vs prior"], -6)
+        self.assertIsNone(ranked["FLEX"].iloc[0]["Last vs prior"])
+
     def test_league_scores_round_once_per_week_and_equal_averages_survive_cutoff(self):
         weekly = week_points(
             {"a": {"rush_yd": 3}, "b": {"rush_yd": 3, "rec_yd": 3}, "c": {"gp": 1}, "d": {}},
@@ -128,6 +137,9 @@ class PointsAllowedTests(unittest.TestCase):
         self.assertEqual(ranked.index.tolist(), ["BUF", "KC", "NYJ", "NE"])
         self.assertEqual(ranked["Games"].tolist(), [1, 2, 1, 0])
         self.assertEqual(ranked["Allowed / game"].dropna().tolist(), [16, 10, -1])
+        self.assertEqual(ranked.at["BUF", "Scores"], [16, None])
+        self.assertEqual(ranked.at["KC", "Scores"], [0, 20])
+        self.assertEqual(ranked.at["KC", "Last vs prior"], 20)
         self.assertEqual(ranked["Week 2"].tolist(), ["vs NE", "Played", "Played", "@ BUF"])
         self.assertEqual(ranked["Week 3"].tolist(), ["@ NYJ", "Bye", "vs BUF", "Bye"])
         idp = points_allowed(schedule, history, PLAYERS, "IDP_FLEX")
@@ -283,6 +295,15 @@ class FreeAgentTests(unittest.TestCase):
 
 
 class LineupTests(unittest.TestCase):
+    def test_starter_history_combines_duplicate_slots_and_skips_incomplete_league_weeks(self):
+        team = {"roster_id": 1, "starters_points": [4, 6, 20]}
+        other = {"roster_id": 2, "starters": ["x", "0", "y"], "players_points": {"x": 2, "y": 30}}
+        weekly = {1: [team, other], 2: [team], 3: [team, {**other, "players_points": {"y": 12}}]}
+        history = lineup_history(weekly, ["RB", "RB", "FLEX", "BN"], [1, 2], 1, "RB")
+        self.assertEqual(history.to_dict("records"), [
+            {"Week": "W01", "Starters": 10, "League average": 6, "Margin": 4},
+        ])
+
     def test_assignment_handles_repeated_positions_flex_and_dual_eligibility(self):
         players = {**PLAYERS, "end": {"positions": ["DL"]}, "receiver": {"positions": ["WR"]}}
         scores = {"runner": 20, "receiver": 14, "passer": 13, "edge": 11, "end": 9}

@@ -12,6 +12,7 @@ from season_data import (
     select_roster,
 )
 from top_scorers import lineup_slots
+from trends import score_columns
 
 st.set_page_config(page_title="Suggested Lineup", layout="wide")
 st.title("Suggested Lineup")
@@ -50,7 +51,8 @@ st.caption(
 st.caption(DEPTH_NOTE)
 if any(row["Player"] == "Unfilled" for row in rows):
     st.warning("Some slots have no remaining eligible player with scoring history.")
-st.dataframe(rows, hide_index=True)
+st.dataframe(rows, hide_index=True, column_config=score_columns(weeks))
+st.caption("Weekly points show actual scores in completed weeks, before depth or matchup adjustments.")
 st.metric("Projected points for unlocked starters", f"{sum(row.get('Projected', 0) for row in rows):.2f}")
 st.caption(
     "Each player uses the best starter-range lookback for their most specific eligible position, "

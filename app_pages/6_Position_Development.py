@@ -43,6 +43,13 @@ st.dataframe(
     column_config={"Year 2+ among breakouts": st.column_config.NumberColumn(format="percent")},
 )
 st.caption("Completed seasons available: " + ", ".join(str(y) for y in sorted(history) if history[y]))
+st.subheader("Cumulative breakout rate")
+years = [f"Year {year}" for year in range(1, DEVELOPMENT_YEARS + 1)]
+cohorts = results.set_index("Position")
+rates = cohorts[years].cumsum(axis=1).div(cohorts["Drafted"], axis=0)
+st.line_chart((100 * rates.T).round(1), x_label="Career year", y_label="Draft picks reaching starter range (%)")
+st.caption("Share of all matched draft picks who reached starter range by each career year, including "
+           "non-scorers in the denominator. Counts above show the size of each sample.")
 st.write(
     f"Starter range means finishing among the top {len(rosters)} players in league-scored "
     "season totals per dedicated starting slot, including ties. Positions eligible only through "

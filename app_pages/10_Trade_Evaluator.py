@@ -10,6 +10,7 @@ from outlook import PROJECTION_NOTE, evaluate_trade
 from season_data import get_league, get_players, roster_labels
 from top_scorers import roster_player_ids
 from trades import package_values, rank_by_need, suggestions
+from trends import season_columns, season_trends
 
 
 st.set_page_config(page_title="Trade Evaluator", layout="wide")
@@ -142,6 +143,7 @@ def show_trade():
             )
 
     rows = []
+    history = season_trends(outlook.data, [pid for pid in gives + gets if pid not in picks])
     for pid in [*gives, *gets]:
         destination = labels[second] if pid in gives else labels[first]
         projected = values[pid] / 100 if pid in values else None
@@ -155,13 +157,15 @@ def show_trade():
         row = {
             "Asset": player["Player"], "To": destination, "Package value": projected,
             "Pos": player["Pos"], "Age": player["Age"], "Dynasty value": player["Dynasty value"],
+            **history.loc[pid].to_dict(),
         }
         for year, projection in projections[pid].items():
             if year in needs.values:
                 row[str(year)] = round(projection.value, 2)
         rows.append(row)
     st.subheader("Assets moving")
-    st.dataframe(rows, hide_index=True)
+    config = season_columns(outlook.data) if not history.empty else {}
+    st.dataframe(pd.DataFrame(rows), hide_index=True, column_config=config)
     st.caption(
         "Now uses each player's dynasty value. Future columns use projected value. Lineups are "
         "re-picked after the trade, including fantasy IR and taxi squads. Picks can improve "

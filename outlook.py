@@ -171,8 +171,14 @@ class Outlook:
                 weeks, self.positions, counts, self.benchmarks[year]
             )
         self.live = None
+        self.partial_games = defaultdict(int)
         if data.current and not finished:
             self.live = season_shares(data.current, self.positions, counts, self.benchmarks[data.season])
+            for week, scores in zip(data.current_weeks, data.current):
+                if week in data.partial_weeks:
+                    for pid, score in scores.items():
+                        if score:
+                            self.partial_games[pid] += 1
         first = data.season + 1 if data.current else data.season
         self.targets = list(range(first, first + YEARS_AHEAD))
 
@@ -225,11 +231,11 @@ class Outlook:
             for base, pid, lead, age in starts:
                 settled = range(base + 1, base + gap + 1)
                 target = base + horizon
-                if target not in self.games or any(
-                    year not in self.games or self.produced(pid, year) for year in settled
+                if pos not in self.shares.get(target, {}) or any(
+                    pos not in self.shares.get(year, {}) or self.produced(pid, year) for year in settled
                 ):
                     continue
-                share = self.shares[target].get(pos, {}).get(pid, 0)
+                share = self.shares[target][pos].get(pid, 0)
                 rows.append((base, lead, age, share, float(self.produced(pid, target))))
             self._examples[key] = rows
         return self._examples[key]
@@ -254,7 +260,7 @@ class Outlook:
             played = games.get(pid, 0)
             # An in-progress season counts once a player reaches 4 scoring games or no longer can.
             if played >= MIN_SEASON_GAMES or (
-                self.remaining is not None and played + self.remaining < MIN_SEASON_GAMES
+                self.remaining is not None and played + self.remaining - self.partial_games[pid] < MIN_SEASON_GAMES
             ):
                 seasons[self.season] = (played, shares, rates)
         return seasons
@@ -313,11 +319,12 @@ class Outlook:
             rows.append(row)
         return pd.DataFrame(rows)
 
-    def backtest(self, pos):
+    def backtest(self, pos, by_season=False):
         """Next-season error using only seasons finished before each prediction, vs. assuming no change."""
         rows = self.examples("veteran", pos, 0, 1)
-        model_errors, naive_errors = [], []
+        results = []
         for year in sorted({row[0] for row in rows}):
+            model_errors, naive_errors = [], []
             train = [row[:4] for row in rows if row[0] < year]
             aged, plain = select_model(train), select_model(train, aged=False)
             for _, lead, age, actual, _ in (row for row in rows if row[0] == year):
@@ -326,28 +333,36 @@ class Outlook:
                     continue
                 model_errors.append(abs(max(0.0, model.predict(lead, age)) - actual))
                 naive_errors.append(abs(lead[0] - actual))
-        if not model_errors:
+            if model_errors:
+                results.append({"Season": str(year + 1), "Predictions": len(model_errors),
+                                "Projection error": float(np.mean(model_errors)),
+                                "No-change error": float(np.mean(naive_errors))})
+        if not results:
             return None
-        return len(model_errors), float(np.mean(model_errors)), float(np.mean(naive_errors))
+        count = sum(row["Predictions"] for row in results)
+        errors = [sum(row[key] * row["Predictions"] for row in results) / count
+                  for key in ("Projection error", "No-change error")]
+        return (count, *errors, results) if by_season else (count, *errors)
 
-    def retention(self, pos):
+    def retention(self, pos, by_season=False):
         """Share of players with 4+ scoring games who repeat it, and who reach starter range, next season."""
         counts = defaultdict(lambda: [0, 0, 0])
         for year in self.games:
-            if year + 1 not in self.games:
+            if pos not in self.starters.get(year + 1, {}):
                 continue
             following = self.starters[year + 1].get(pos, set())
             for pid in self.shares[year].get(pos, {}):
                 age = self.age_at(pid, year)
-                if age is None or not self.produced(pid, year):
+                if (not by_season and age is None) or not self.produced(pid, year):
                     continue
-                count = counts[age]
+                count = counts[year if by_season else age]
                 count[0] += 1
                 count[1] += self.produced(pid, year + 1)
                 count[2] += pid in following
         return pd.DataFrame([
-            {"Age": age, "Player-seasons": n, "Produced again": produced / n, "Starter range next season": starter / n}
-            for age, (n, produced, starter) in sorted(counts.items())
+            {"Season" if by_season else "Age": key, "Player-seasons": n,
+             "Produced again": produced / n, "Starter range next season": starter / n}
+            for key, (n, produced, starter) in sorted(counts.items())
         ])
 
 
@@ -491,11 +506,11 @@ def market(outlook, rosters):
         recent = max(0.0, state[3][projection.position][0][0])
         keep = outlook.keep.get(projection.position, 1)
         rows.append({
-            "Player": outlook.names[pid], "Pos": projection.position, "Roster": owner,
+            "Player ID": pid, "Player": outlook.names[pid], "Pos": projection.position, "Roster": owner,
             "Age": outlook.ages.get(pid), "Base season": state[1],
             "Recent share": round(recent, 3), f"{year} share": round(projection.share, 3),
             "Chance to produce": projection.chance,
             "Recent value": round(100 * recent * keep, 2), f"{year} value": round(projection.value, 2),
             "Change": round(projection.value - 100 * recent * keep, 2),
         })
-    return pd.DataFrame(rows), year
+    return pd.DataFrame(rows).set_index("Player ID") if rows else pd.DataFrame(), year

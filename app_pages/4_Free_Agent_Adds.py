@@ -5,6 +5,7 @@ from league_config import DEFAULT_LEAGUE_ID
 from lineup import DEPTH_NOTE, suggest_free_agents
 from season_data import get_league, get_matchup_points, get_players, projection_week
 from top_scorers import slot_label
+from trends import score_columns
 
 st.set_page_config(page_title="Free Agent Adds", layout="wide")
 st.title("Free Agent Adds")
@@ -31,9 +32,10 @@ except (requests.RequestException, ValueError) as error:
     st.error(f"Could not suggest free agents: {error}")
     st.stop()
 
+st.caption("Weekly points show actual scores in completed weeks, before depth or matchup adjustments.")
 for slot, rows in suggestions.items():
     st.subheader(slot_label(slot))
     if rows:
-        st.dataframe(rows, hide_index=True)
+        st.dataframe(rows, hide_index=True, column_config=score_columns(weeks))
     else:
         st.info("No eligible free agents with scoring history remain at this position.")

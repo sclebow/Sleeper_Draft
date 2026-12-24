@@ -8,6 +8,7 @@ from league_config import DEFAULT_LEAGUE_ID
 from league_history import load_capital
 from outlook import PROJECTION_NOTE, contention
 from season_data import get_league, get_players, roster_labels
+from trends import show_lineup_history
 
 
 st.set_page_config(page_title="Contention Windows", layout="wide")
@@ -29,11 +30,12 @@ def show_windows():
 
     capital = load_capital(league, rosters, users, outlook)
     slots = league["roster_positions"]
+    labels = roster_labels(rosters, users)
+    show_lineup_history(league, labels)
     table, years, _ = contention(rosters, slots, outlook, capital)
     if not years:
         st.info("Not enough comparable history to project any future season.")
         return
-    labels = roster_labels(rosters, users)
     seasons = [str(year) for year in years]
     table.insert(0, "Team", table.pop("Roster").map(labels))
     ranks = table[seasons].rank(method="min", ascending=False).astype(int)
@@ -46,7 +48,9 @@ def show_windows():
     st.subheader("League rank by season")
     st.dataframe(pd.concat([table[["Team"]], ranks.loc[table.index]], axis=1), hide_index=True)
     if len(years) > 1:
-        st.line_chart(table.set_index("Team")[seasons].T)
+        compare = st.multiselect("Teams to compare", table["Team"].tolist(), placeholder="All teams")
+        plotted = table[table["Team"].isin(compare)] if compare else table
+        st.line_chart(plotted.set_index("Team")[seasons].T, x_label="Forecast season", y_label="Starting value")
     st.caption(
         "Includes IR and taxi squads. No future trades or waiver moves are assumed. "
         "Players without a projection add nothing."

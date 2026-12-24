@@ -5,8 +5,10 @@ import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from dynasty import DraftProfile, draft_capital
-from dynasty_data import DynastyData
+from dynasty_data import DynastyData, load_dynasty_data
 from outlook import Outlook, contention, evaluate_trade, fit_model, power_rankings, season_shares, select_model
+from returns import player_return
+from trends import season_trends
 
 
 SEASON = 2025
@@ -80,6 +82,38 @@ class ModelTests(unittest.TestCase):
 
 
 class OutlookTests(unittest.TestCase):
+    def test_season_ppg_never_bridges_calendar_gaps_or_counts_zero_point_games(self):
+        data = DynastyData(2025, [{"x": 4, "y": 7}, {"x": 0}], {
+            2024: [{"x": 10}, {"x": -4}], 2022: [{"x": 30, "y": 8}],
+        }, {}, 2)
+        trend = season_trends(data, ["x", "y"])
+        self.assertEqual(trend.loc["x", "Season PPG"], [30, None, 3, 4])
+        self.assertEqual(trend.loc["x", "PPG change"], 1)
+        self.assertTrue(pd.isna(trend.loc["y", "PPG change"]))
+
+    def test_missing_position_season_is_not_a_failed_cohort(self):
+        players, data = steady_league()
+        data.history[2022] = [{"other": 15}] * 4
+        outlook = Outlook(players, ["RB"], 2, data, {"RB": 1})
+        self.assertNotIn(2021, outlook.retention("RB", by_season=True)["Season"].tolist())
+        self.assertFalse(any(row[0] == 2021 for row in outlook.examples("veteran", "RB", 0, 1)))
+
+    def test_in_progress_week_is_not_an_extra_game_or_a_complete_week(self):
+        schedule = [{"week": w, "status": "complete", "home": "LV", "away": "TEN"} for w in (1, 2, 3)]
+        schedule.extend([{"week": 3, "status": "scheduled"}, {"week": 3, "status": "canceled"}])
+        with (
+            patch("dynasty_data.get_schedule", return_value=schedule),
+            patch("dynasty_data.get_draft_profiles", return_value={}),
+            patch("dynasty_data.historical_seasons", return_value={}),
+            patch("dynasty_data.get_week_points", return_value={"x": 10}),
+            patch("dynasty_data.get_recent_matchup_points", return_value={"x": ("TEN", 10)}),
+        ):
+            data = load_dynasty_data({"season": "2025", "scoring_settings": {}})
+        players = {"x": {"name": "X", "positions": ["RB"], "team": "LV"}}
+        outlook = Outlook(players, ["RB"], 1, data, {"RB": 1})
+        self.assertEqual(outlook.known("x")[2025][0], 3)
+        self.assertEqual(player_return(outlook, "x", 2025)["Realized"], 75)
+
     def outlook(self, **options):
         players, data = steady_league(**options)
         return Outlook(players, ["RB"], 2, data, {"RB": 0.5})
@@ -257,6 +291,9 @@ class PageTests(unittest.TestCase):
             app.selectbox[1].select(2).run()
             # Only Bo's players with comparable history; his rookie can no longer reach 4 games.
             self.assertCountEqual(app.dataframe[1].value["Player"], ["s22", "s2"])
+            app.selectbox[0].select("WR").run()
+            self.assertFalse(app.dataframe)
+            self.assertIn("No rostered players", app.info[-1].value)
 
         self.run_pages(check)
 

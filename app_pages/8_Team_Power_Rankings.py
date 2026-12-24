@@ -6,6 +6,7 @@ from league_config import DEFAULT_LEAGUE_ID
 from outlook import power_rankings
 from season_data import get_league, get_players, roster_labels
 from top_scorers import lineup_slots, slot_label
+from trends import show_lineup_history
 
 
 st.set_page_config(page_title="Team Power Rankings", layout="wide")
@@ -41,6 +42,7 @@ def show_rankings():
         "Players not on an NFL roster or not eligible for a league position have no dynasty value."
     )
 
+    show_lineup_history(league, labels)
     st.subheader("Starting lineups")
     for roster_id in order:
         with st.expander(labels[roster_id]):

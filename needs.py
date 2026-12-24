@@ -5,9 +5,9 @@ from statistics import mean
 
 import pandas as pd
 
-from dynasty import starter_counts
+from dynasty import league_positions, starter_counts
 from outlook import best_lineup, forecast_years, player_forecasts, portfolios, season_shares, season_values
-from returns import cutoff_week
+from returns import first_unsettled_week, season_fraction
 from top_scorers import eligible_positions, lineup_slots, slot_label
 
 
@@ -61,8 +61,7 @@ class Needs:
             self.values[None] = rankings["Dynasty value"].astype(float).to_dict()
             data = outlook.data
             # Before opening day the first projected year already includes the full season.
-            self.weights[None] = (data.remaining / (len(data.current) + data.remaining)
-                                  if data.current and data.remaining else 0)
+            self.weights[None] = 1 - season_fraction(data) if data.current and data.remaining else 0
         for year in forecast_years(self.owned, self.projections, capital):
             if start is None or year >= start:
                 self.values[year] = season_values(self.projections, year)
@@ -175,11 +174,11 @@ def trade_snapshot(rosters, transactions, trade, drafts, year):
     return owned, after
 
 
-def historical_needs(league, rosters, transactions, trade, drafts, schedule, outlook):
+def historical_needs(league, rosters, transactions, trade, drafts, schedule, outlook, players=None):
     """Immediate player fit only; never use later production or today's NFL roster status."""
     year, slots = int(league["season"]), league["roster_positions"]
     before, after = trade_snapshot(rosters, transactions, trade, drafts, year)
-    cutoff = cutoff_week(trade, schedule)
+    cutoff = first_unsettled_week(trade, schedule)
     data = outlook.data
     weeks = data.current if year == data.season else data.history.get(year, [])
     numbers = data.current_weeks if year == data.season else ()
@@ -190,17 +189,19 @@ def historical_needs(league, rosters, transactions, trade, drafts, schedule, out
         source = str(year - 1)
     if not prior:
         raise ValueError("No scoring history before this trade.")
-    counts = starter_counts(slots, len(rosters), outlook.counts)
-    _, shares, _, _ = season_shares(prior, outlook.positions, counts)
+    positions = league_positions(players, slots) if players is not None else outlook.positions
+    eligible = {pos for slot in lineup_slots(slots) for pos in eligible_positions(slot)}
+    counts = starter_counts(slots, len(rosters), eligible)
+    _, shares, _, _ = season_shares(prior, positions, counts)
     values = Counter()
     for scores in shares.values():
         for pid, share in scores.items():
             values[pid] = max(values[pid], 100 * share)
-    lineups = {rid: slot_values(slots, outlook.positions, values, players) for rid, players in before.items()}
+    lineups = {rid: slot_values(slots, positions, values, roster) for rid, roster in before.items()}
     target = benchmarks(lineups)
     rows = []
     for rid in trade["roster_ids"]:
-        updated = slot_values(slots, outlook.positions, values, after[rid])
+        updated = slot_values(slots, positions, values, after[rid])
         for slot, old, new in gaps(lineups[rid], updated, target):
             rows.append({"Roster": rid, "Position": slot_label(slot), "Gap before": old,
                          "Gap after": new, "Relief": old - new})

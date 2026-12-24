@@ -56,6 +56,14 @@ def show_drafts():
         "earliest comparable seasons. Picks without peers are excluded, not counted as losses."
     )
     st.subheader("Season-by-season results")
+    if not seasons.empty and seasons["Compared"].gt(0).any():
+        comparable = seasons[seasons["Compared"] > 0]
+        name = st.selectbox("Compare draft results for", comparable["Team"].unique())
+        trend = comparable[comparable["Team"] == name].copy()
+        trend["Season"] = trend["Season"].astype(str)
+        st.bar_chart(trend, x="Season", y=["Realized edge", "Return edge"], stack=False,
+                     y_label="Per-pick edge vs. round peers")
+        st.caption("Above zero beats the round's other managers. Seasons with no comparable picks are omitted.")
     st.dataframe(seasons, hide_index=True)
     st.caption("Managers are linked by Sleeper ID across team renames, using roster ID when no owner is recorded. "
                "Small samples and younger draft classes are less conclusive.")

@@ -7,7 +7,7 @@ import streamlit as st
 
 from dynasty import draft_profiles, dynasty_rankings
 from outlook import Outlook
-from season_analysis import FINISHED, completed_weeks
+from season_analysis import CANCELED, FINISHED, completed_weeks
 from season_data import get_recent_matchup_points, get_schedule, get_week_points
 from top_scorers import TIMEOUT
 
@@ -22,6 +22,8 @@ class DynastyData(NamedTuple):
     profiles: dict
     remaining: int | None  # Regular-season weeks not yet finished, if the schedule loaded.
     current_weeks: tuple = ()
+    played_fraction: float | None = None
+    partial_weeks: tuple = ()
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -100,10 +102,17 @@ def load_dynasty_data(league):
         weeks = []
         try:
             current = scoring_history(str(season), scoring, live=True, week_numbers=weeks)
-            remaining = len({game["week"] for game in get_schedule(str(season)) if game["status"] not in FINISHED})
+            schedule = get_schedule(str(season))
+            # A partially played week is still a scoring opportunity, but not a whole extra week.
+            games = [game for game in schedule if game["status"] not in CANCELED]
+            recorded = [game for game in games if game["status"] == "complete" and game["week"] in weeks]
+            pending = {game["week"] for game in games if game["status"] != "complete" or game["week"] not in weeks}
+            remaining = len(pending)
+            partial = tuple(pending.intersection(weeks))
+            fraction = len(recorded) / len(games) if games else None
         except (requests.RequestException, ValueError) as error:
             st.warning(f"Excluding {season} because scoring history is incomplete: {error}")
-            current, remaining = [], None
+            current, remaining, weeks, fraction, partial = [], None, [], None, ()
         history = historical_seasons(season, scoring)
     if not current and not any(history.values()) and not profiles:
         raise ValueError("No scoring or draft history available.")
@@ -111,7 +120,7 @@ def load_dynasty_data(league):
         f"{season}: {len(current)} weeks with results · {sum(bool(year) for year in history.values())} "
         "prior seasons available · Checks for final scores every minute."
     )
-    return DynastyData(season, current, history, profiles, remaining, tuple(weeks))
+    return DynastyData(season, current, history, profiles, remaining, tuple(weeks), fraction, partial)
 
 
 def load_dynasty_rankings(league, rosters, players, data=None):

@@ -1,3 +1,4 @@
+import pandas as pd
 import requests
 import streamlit as st
 
@@ -6,6 +7,7 @@ from dynasty_data import load_insights
 from league_config import DEFAULT_LEAGUE_ID
 from outlook import PROJECTION_NOTE, market
 from season_data import get_league, get_players, roster_labels
+from trends import season_columns, season_trends
 
 
 st.set_page_config(page_title="Buy Low, Sell High", layout="wide")
@@ -35,16 +37,21 @@ def show_market():
     if table.empty:
         st.info("Not enough comparable history to project next season.")
     else:
+        table = table.join(season_trends(outlook.data, table.index))
+        config = season_columns(outlook.data)
+        config["Chance to produce"] = st.column_config.NumberColumn(format="percent")
         table["Fantasy Team"] = table["Roster"].map(labels)
         columns = [column for column in table if column != "Roster"]
         sells = table if mine is None else table[table["Roster"] == mine]
         buys = table if mine is None else table[table["Roster"] != mine]
         st.subheader("Sell high")
         st.caption(f"Largest expected drops in value from recent production to {year}.")
-        st.dataframe(sells[sells["Change"] < 0].nsmallest(limit, "Change")[columns], hide_index=True)
+        st.dataframe(sells[sells["Change"] < 0].nsmallest(limit, "Change")[columns],
+                     hide_index=True, column_config=config)
         st.subheader("Buy low")
         st.caption(f"Largest expected gains in value from recent production to {year}.")
-        st.dataframe(buys[buys["Change"] > 0].nlargest(limit, "Change")[columns], hide_index=True)
+        st.dataframe(buys[buys["Change"] > 0].nlargest(limit, "Change")[columns],
+                     hide_index=True, column_config=config)
         st.caption(
             "Recent share is production share in the base season: the latest settled season, "
             f"including an in-progress season once a player reaches {MIN_SEASON_GAMES} scoring games. "
@@ -55,10 +62,12 @@ def show_market():
 
     st.subheader("Has this worked historically?")
     rows = []
+    annual = {}
     for pos in sorted(outlook.counts):
-        result = outlook.backtest(pos)
+        result = outlook.backtest(pos, by_season=True)
         if result:
-            samples, model, naive = result
+            samples, model, naive, results = result
+            annual[pos] = pd.DataFrame(results)
             rows.append({
                 "Position": pos, "Predictions": samples, "Projection error": round(model, 3),
                 "No-change error": round(naive, 3), "Error reduction": 1 - model / naive if naive else None,
@@ -68,6 +77,9 @@ def show_market():
             rows, hide_index=True,
             column_config={"Error reduction": st.column_config.NumberColumn(format="percent")},
         )
+        position = st.selectbox("Prediction history by position", list(annual))
+        st.bar_chart(annual[position], x="Season", y=["Projection error", "No-change error"],
+                     stack=False, y_label="Mean absolute error")
     else:
         st.info("Not enough seasons to test next-season projections yet.")
     st.caption(

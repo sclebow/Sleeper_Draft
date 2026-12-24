@@ -7,7 +7,7 @@ from league_config import DEFAULT_LEAGUE_ID
 from league_history import completed_transactions, league_seasons, load_drafts
 from needs import historical_needs
 from picks import Capital, inventory
-from returns import RETURN_NOTE, pick_results, trade_date, trade_report
+from returns import RETURN_NOTE, pick_results, trade_date, trade_report, trade_trend
 from season_data import get_league, get_players, get_schedule, roster_labels
 
 
@@ -31,7 +31,8 @@ def show_trades():
             if not trades:
                 st.info("No completed trades for this season.")
                 return
-            _, outlook = load_insights(league, rosters, get_players())
+            players = get_players()
+            _, outlook = load_insights(league, rosters, players)
             drafts, capital = load_drafts(seasons), None
             if any(trade.get("draft_picks") for trade in trades):
                 rounds = (league.get("settings") or {}).get("draft_rounds")
@@ -79,20 +80,33 @@ def show_trades():
     st.caption(RETURN_NOTE)
     st.subheader("Needs when the trade happened")
     try:
-        fit, source = historical_needs(past, teams, transactions, details[number][2], drafts, schedule, outlook)
+        fit, source = historical_needs(past, teams, transactions, details[number][2], drafts, schedule, outlook, players)
         if not fit.empty:
             fit.insert(0, "Team", fit.pop("Roster").map(labels))
             st.dataframe(fit, hide_index=True)
             st.caption(
                 f"Scoring sample: {source}. Season rosters are rewound through trades, adds and drops. "
                 "Gaps compare optimized lineups with the pre-trade league average using production "
-                "relative to each position's starters, under current scoring. Positive relief closes a gap. "
+                "relative to each position's starters, using that season's slots and current player "
+                "eligibility and scoring. Positive relief closes a gap. "
                 "Only immediate player fit is counted, not future picks, later performance or today's waiver depth."
             )
         else:
             st.info("No comparable starters with pre-trade scores.")
     except ValueError as error:
         st.info(f"Pre-trade needs unavailable: {error}")
+    st.subheader("Cumulative return by deal")
+    selected_team = team if team is not None else st.selectbox(
+        "Trading history for", list(dict.fromkeys(row["Roster"] for row in rows)), format_func=labels.get,
+    )
+    trend = trade_trend(rows, selected_team)
+    if len(trend) > 1:
+        st.line_chart(trend, x="Deal", y=["Net realized", "Net potential", "Net total"], y_label="Cumulative value")
+        st.caption("Oldest to newest, priced deals only. Deals without timestamps are ordered by week. "
+                   "Each deal uses returns measured today, not its "
+                   "valuation on that date. Repeated trades of the same asset can offset one another.")
+    else:
+        st.info("A trend needs at least two priced trades for this team in the selected season.")
     if capital and capital.evidence:
         with st.expander("How unspent picks are valued"):
             st.write(capital.source)

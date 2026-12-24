@@ -32,6 +32,9 @@ def show_longevity():
     if rates.empty:
         st.info("No consecutive completed seasons with known ages at this position.")
     else:
+        if len(rates) > 1:
+            st.line_chart((100 * rates.set_index("Age")[["Produced again", "Starter range next season"]]).round(1),
+                          x_label="Age", y_label="Next-season rate (%)")
         st.dataframe(
             rates, hide_index=True,
             column_config={
@@ -45,14 +48,22 @@ def show_longevity():
         f"among the top {outlook.counts[pos]} by league-scored season total, including ties. "
         "Small samples vary a lot."
     )
+    annual = outlook.retention(pos, by_season=True)
+    if len(annual) > 1:
+        st.subheader(f"{pos} retention by season")
+        st.line_chart((100 * annual.set_index("Season")[["Produced again", "Starter range next season"]]).round(1),
+                      x_label="Base season", y_label="Next-season rate (%)")
+        st.caption("Includes all ages, even when unknown. Each season is compared only to the following season.")
 
-    st.subheader("Rostered players")
+    st.subheader(f"Rostered players eligible at {pos}")
     labels = roster_labels(rosters, users)
     team = st.selectbox("Fantasy team", list(labels), index=None, format_func=labels.get, placeholder="All teams")
     selected = [roster for roster in rosters if team is None or roster["roster_id"] == team]
     rows = []
     for roster in selected:
         for pid in roster_player_ids(roster):
+            if pos not in outlook.positions.get(pid, ()):
+                continue
             projection = outlook.project(pid)
             if not projection:
                 continue

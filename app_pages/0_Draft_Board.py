@@ -6,12 +6,11 @@ truststore.inject_into_ssl()
 
 import json
 import streamlit as st
-import streamlit.components.v1 as components
 from sleeper_wrapper import League
 import requests
 from urllib.parse import quote_plus
 
-from draft_board import draft_board, latest_mock, project_picks
+from draft_board import compatible_mocks, draft_board, mock_movement, project_picks
 from league_config import DEFAULT_LEAGUE_ID
 from mock_draft_scraper import scrape_dynasty_nerds
 
@@ -33,20 +32,23 @@ def get_mock_draft_data(year):
 
 def show_board(board):
     board = board.drop(columns="overall_pick").fillna("")
-    copy_text = board.to_csv(sep="\t", header=False, index=False, lineterminator="\n")
+    text = board.to_csv(sep="\t", header=False, index=False, lineterminator="\n")
+    copy_text = json.dumps(text).replace("<", "\\u003c")
     if "player" in board:
         board["youtube_highlights"] = board["player"].apply(
-            lambda player: f'<a href="https://www.youtube.com/results?search_query={quote_plus(player + " highlights")}" '
-            'target="_blank">Highlights</a>' if player else ""
+            lambda player: "https://www.youtube.com/results?search_query=" + quote_plus(player + " highlights")
+            if player else None
         )
-    st.markdown(board.to_html(escape=False, index=False), unsafe_allow_html=True)
+    config = {"shortened": "Pick", "current_owner": "Owner", "player": "Player", "position": "Position",
+              "school": "School", "youtube_highlights": st.column_config.LinkColumn("Video", display_text="Highlights")}
+    st.dataframe(board, column_config=config, hide_index=True)
 
     # Plain-text copy button: tab-separated rows, no headers, no highlights column.
-    components.html(
+    st.iframe(
         f"""
         <button id="copy-btn" style="padding:6px 12px;cursor:pointer;">Copy text</button>
         <script>
-        const text = {json.dumps(copy_text)};
+        const text = {copy_text};
         const btn = document.getElementById("copy-btn");
         btn.addEventListener("click", async () => {{
             try {{
@@ -69,7 +71,7 @@ def show_board(board):
 
     for current_owner, picks in board.groupby("current_owner", sort=False):
         st.subheader(current_owner)
-        st.markdown(picks.drop(columns="current_owner").to_html(escape=False, index=False), unsafe_allow_html=True)
+        st.dataframe(picks.drop(columns="current_owner"), column_config=config, hide_index=True)
 
 
 try:
@@ -87,12 +89,22 @@ st.caption(
 )
 try:
     mocks, picks = get_mock_draft_data(year)
-    mock = latest_mock(mocks, picks)
-    if mock is None:
+    editions = compatible_mocks(mocks, picks)
+    if editions.empty:
         st.info(f"No dated non-premium Superflex mock with picks is available for {year}.")
     else:
+        mock = editions.iloc[0]
         board = project_picks(board, picks[picks["mock_id"] == mock["mock_id"]])
         st.markdown(f"Mock draft used: [{mock['title']}]({mock['url']})")
+        if len(editions) > 1:
+            movement = mock_movement(editions, picks)
+            with st.expander("Mock draft movement"):
+                st.caption(f"Compared with {editions.iloc[1]['title']}. Positive means picked earlier. "
+                           "Only unique player and position matches in both mocks count.")
+                if movement.empty:
+                    st.info("No matching selections in these two mocks.")
+                else:
+                    st.dataframe(movement, hide_index=True)
 except (requests.RequestException, ValueError) as error:
     st.warning(f"Showing pick ownership without mock projections: {error}")
 

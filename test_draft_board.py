@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from draft_board import draft_board, latest_mock, project_picks
+from draft_board import compatible_mocks, draft_board, latest_mock, mock_movement, project_picks
 
 
 class DraftBoardTests(unittest.TestCase):
@@ -49,3 +49,6 @@ class DraftBoardTests(unittest.TestCase):
         self.assertEqual(result.set_index("shortened")["player"].fillna("").to_dict(), {
             "1.01": "A", "1.02": "", "2.01": "B", "2.02": "C",
         })
+        picks.loc[(picks["mock_id"] == "older") & (picks["player"] == "B"), "pick_in_round"] = 5
+        movement = mock_movement(compatible_mocks(mocks, picks), picks).set_index("player")
+        self.assertEqual(movement.loc["C", ["Latest", "Previous", "Moved up"]].tolist(), [4, 6, 2])

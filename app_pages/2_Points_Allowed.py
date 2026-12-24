@@ -1,10 +1,12 @@
+import pandas as pd
 import requests
 import streamlit as st
 
 from league_config import DEFAULT_LEAGUE_ID
-from season_analysis import FINISHED, highlight_matchups, points_allowed
+from season_analysis import highlight_matchups, points_allowed
 from season_data import get_league, get_matchup_points, get_players, get_schedule, select_roster
 from top_scorers import slot_label, starting_slots
+from trends import score_columns
 
 st.set_page_config(page_title="Points Allowed", layout="wide")
 st.title("Points Allowed by Position")
@@ -33,7 +35,17 @@ st.caption(
 )
 if not weeks:
     st.info("No games have finished yet. Rankings will appear after the first results.")
-if any(game["status"] not in FINISHED for game in schedule):
+else:
+    team = st.selectbox("Weekly points allowed by", rankings["Team"].tolist())
+    weekly = pd.DataFrame(rankings.set_index("Team")["Scores"].to_dict(), index=[f"W{w:02}" for w in weeks])
+    weekly["NFL average"] = weekly.mean(axis=1).round(2)
+    if len(weekly) > 1:
+        st.line_chart(weekly[[team, "NFL average"]], x_label="Week", y_label="Points allowed")
+    else:
+        st.bar_chart(weekly[[team, "NFL average"]], stack=False, x_label="Week", y_label="Points allowed")
+    st.caption("Weekly average includes only teams that finished a game. Blanks are not shutouts.")
+remaining = [col for col in rankings if col.startswith("Week ")]
+if remaining:
     st.caption("Remaining opponents: vs = home, @ = away, from the ranked team's perspective.")
     if roster:
         st.caption("Yellow marks opponents with a player on your selected roster eligible at this position.")
@@ -44,5 +56,6 @@ else:
 st.dataframe(
     rankings,
     hide_index=True,
-    column_config={"Allowed / game": st.column_config.NumberColumn(format="%.2f")},
+    column_config={"Allowed / game": st.column_config.NumberColumn(format="%.2f"), **score_columns(weeks)},
+    column_order=["Rank", "Team", "Allowed / game", "Games", "Scores", "Last vs prior", *remaining],
 )

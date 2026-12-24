@@ -115,6 +115,11 @@ class NeedsPageTests(unittest.TestCase):
             patch("league_history.records", side_effect=records),
             patch("season_data.get_players", return_value=players),
             patch("dynasty_data.load_dynasty_data", return_value=data),
+            patch("trends.get_schedule", return_value=[{"week": 1, "status": "complete"},
+                                                       {"week": 2, "status": "scheduled"}]),
+            patch("trends.get_matchups", return_value=[
+                {"roster_id": 1, "starters_points": [12]}, {"roster_id": 2, "starters_points": [8]},
+            ]) as matchups,
         ):
             app = AppTest.from_file("main.py", default_timeout=30)
             app.switch_page("app_pages/15_Team_Needs.py").run()
@@ -122,6 +127,10 @@ class NeedsPageTests(unittest.TestCase):
             app.selectbox[0].select(2).run()
             self.assertEqual(app.dataframe[0].value["Position"].tolist(), ["RB"])
             self.assertCountEqual(app.dataframe[1].value["Player"], ["s22", "s2"])
+            matchups.assert_not_called()
+            app.toggle[0].set_value(True).run()
+            matchups.assert_called_once_with("new", 1)
+            self.assertEqual(app.metric[0].value, "-2.00")
             app.switch_page("app_pages/10_Trade_Evaluator.py").run()
             app.multiselect[0].set_value(["s23", "pick:2026:1:2"]).run()
             app.selectbox[2].select(2027).run()

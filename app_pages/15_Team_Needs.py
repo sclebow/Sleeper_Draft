@@ -8,6 +8,7 @@ from league_history import load_capital
 from needs import NEEDS_NOTE, Needs
 from season_data import get_league, get_players, roster_labels
 from top_scorers import roster_player_ids
+from trends import show_lineup_history
 
 
 st.set_page_config(page_title="Team Needs", layout="wide")
@@ -30,8 +31,14 @@ def show_needs():
     st.subheader("Position gaps and projected coverage")
     st.caption("Larger gaps now indicate greater need. Year columns show the margin vs. league average: "
                "negative means below average, positive means above.")
-    st.dataframe(needs.report(team), hide_index=True)
+    report = needs.report(team)
+    st.dataframe(report, hide_index=True)
+    years = [str(y) for y in needs.targets if y]
+    if not report.empty and years and report[years].notna().any().any():
+        margins = report.set_index("Position")[years].dropna(how="all")
+        st.bar_chart(margins.T, stack=False, x_label="Forecast season", y_label="Margin vs. league average")
     st.caption(NEEDS_NOTE)
+    show_lineup_history(league, labels, team)
 
     st.subheader("How long could each player contribute?")
     roster = next(r for r in rosters if r["roster_id"] == team)

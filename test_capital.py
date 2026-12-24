@@ -7,7 +7,7 @@ from dynasty_data import DynastyData
 from league_history import league_seasons, load_drafts, load_trades
 from outlook import Outlook, contention, evaluate_trade
 from picks import Capital, Draft, Pick, inventory
-from returns import cutoff_week, draft_report, pick_results, player_return, trade_report
+from returns import cutoff_week, draft_report, first_unsettled_week, pick_results, player_return, trade_report, trade_trend
 from test_outlook import steady_league
 from trades import package_values, suggestions
 
@@ -52,6 +52,20 @@ def records(path):
 
 
 class CapitalTests(unittest.TestCase):
+    def test_trade_between_weeks_uses_the_last_completed_week_only_for_pretrade_fit(self):
+        schedule = [{"week": 1, "date": "2024-12-30"}, {"week": 2, "date": "2025-01-02"}]
+        deal = {"created": 1735689600000, "leg": 1}
+        self.assertEqual(cutoff_week(deal, schedule), 1)
+        self.assertEqual(first_unsettled_week(deal, schedule), 2)
+
+    def test_trade_history_follows_one_side_oldest_first_and_omits_unpriced_deals(self):
+        def side(day, rid, value):
+            return {"Date": day, "Roster": rid, "Net realized": 2, "Net potential": value,
+                    "Net total": None if value is None else 2 + value}
+        trend = trade_trend([side("Fri", 1, -5), side("Thu", 1, None), side("Tue", 2, -3), side("Tue", 1, 3)], 1)
+        self.assertEqual(trend["Net total"].tolist(), [5, 2])
+        self.assertEqual(trend["Net realized"].tolist(), [2, 4])
+
     def setUp(self):
         players = {pid: {"name": pid, "positions": ["RB"], "team": "LV"} for pid in ("old", "young", "retired")}
         players["retired"]["team"] = ""

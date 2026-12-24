@@ -9,6 +9,7 @@ from top_scorers import (
     eligible_positions,
     lineup_slots,
     roster_player_ids,
+    scoring_trend,
     season_totals,
     slot_label,
     top_scorers,
@@ -135,7 +136,7 @@ def position_rankings(history, players, owners, lookbacks, limit, limits=None):
         else:
             pool = players
         if limits or weeks not in totals_by_window:
-            weekly = [points for week, points in history.items() if week > end_week - weeks]
+            weekly = [history[week] for week in sorted(history) if week > end_week - weeks]
             totals_by_window[weeks] = season_totals(weekly, pool, owners)
         rankings[slot] = top_scorers(totals_by_window[weeks], slot, limit)
     return rankings
@@ -168,6 +169,7 @@ def points_allowed(schedule, weekly_matchups, players, slot):
             totals[week][opponent] += score if pid in eligible else 0
 
     allowed = Counter()
+    scores = defaultdict(dict)
     for game in schedule:
         if game["status"] in CANCELED:
             continue
@@ -178,6 +180,7 @@ def points_allowed(schedule, weekly_matchups, players, slot):
                     raise ValueError(f"Missing opponent stats for {team} in week {week}.")
                 games[team] += 1
                 allowed[team] += totals[week][team]
+                scores[team][week] = round(totals[week][team], 2)
                 matchups[team][week] = "Played"
         else:
             remaining.add(week)
@@ -191,6 +194,7 @@ def points_allowed(schedule, weekly_matchups, players, slot):
             "Allowed / game": round(allowed[team] / games[team], 8) if games[team] else None,
             "Games": games[team],
             **{f"Week {week}": weeks.get(week, "Bye") for week in sorted(remaining)},
+            **scoring_trend([scores[team].get(week) for week in sorted(weekly_matchups)]),
         })
     if not rows:
         raise ValueError("No scheduled or completed games returned.")

@@ -8,9 +8,10 @@ from dynasty import (
     MIN_SEASON_GAMES,
     TIER_MINIMUMS,
 )
-from dynasty_data import HISTORY_YEARS, load_dynasty_rankings
+from dynasty_data import HISTORY_YEARS, load_dynasty_data, load_dynasty_rankings
 from league_config import DEFAULT_LEAGUE_ID
 from season_data import get_league, get_players, roster_labels
+from trends import season_columns, season_trends
 
 
 st.set_page_config(page_title="Dynasty Values", layout="wide")
@@ -21,20 +22,21 @@ st.title("Dynasty Values")
 def show_rankings():
     try:
         league, rosters, users = get_league(DEFAULT_LEAGUE_ID)
-        rankings, trends, aging = load_dynasty_rankings(league, rosters, get_players())
+        data = load_dynasty_data(league)
+        rankings, trends, aging = load_dynasty_rankings(league, rosters, get_players(), data)
     except (requests.RequestException, ValueError) as error:
         st.error(f"Could not load dynasty values: {error}")
         return
 
     st.caption("Only league-eligible players on NFL teams are shown. Filters preserve overall ranks and tiers.")
-    show_table(rankings, roster_labels(rosters, users))
+    show_table(rankings, roster_labels(rosters, users), data)
     with st.expander("Which positions are easiest to replace?"):
         show_waivers(aging, len(rosters))
     with st.expander("How dynasty value is estimated"):
         show_model(int(league["season"]), trends, aging)
 
 
-def show_table(rankings, labels):
+def show_table(rankings, labels, data):
     fantasy, nfl, status, tier = st.columns(4)
     roster = fantasy.selectbox(
         "Fantasy team", list(labels), index=None, format_func=labels.get, placeholder="All fantasy teams"
@@ -61,16 +63,18 @@ def show_table(rankings, labels):
     if rankings.empty:
         st.info("No players match these filters.")
         return
+    rankings = rankings.join(season_trends(data, rankings.index))
     rankings["Fantasy Team"] = rankings.pop("Roster").map(labels).fillna("Free Agent")
     st.dataframe(
         rankings, hide_index=True,
         column_config={
+            **season_columns(data),
             "Waiver discount": st.column_config.NumberColumn(
                 format="percent", help="Share of value removed because of available replacements at Best pos."
             ),
         },
         column_order=[
-            "Rank", "Player", "Tier", "Dynasty value", "Pos", "Best pos", "Waiver discount",
+            "Rank", "Player", "Tier", "Dynasty value", "Pos", "Best pos", "Season PPG", "PPG change", "Waiver discount",
             "NFL Team", "Fantasy Team", "Age", "Age factor", "NFL pick", "GP", "Weighted Pts/G", "Pos benchmark",
         ],
     )

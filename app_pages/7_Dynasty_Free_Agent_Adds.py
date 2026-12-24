@@ -1,10 +1,11 @@
 import requests
 import streamlit as st
 
-from dynasty_data import load_dynasty_rankings
+from dynasty_data import load_dynasty_data, load_dynasty_rankings
 from league_config import DEFAULT_LEAGUE_ID
 from season_data import get_league, get_players
 from top_scorers import eligible_players, slot_label, starting_slots
+from trends import season_columns, season_trends
 
 
 st.set_page_config(page_title="Dynasty Free Agent Adds", layout="wide")
@@ -21,7 +22,8 @@ def show_adds():
     try:
         league, rosters, _ = get_league(DEFAULT_LEAGUE_ID)
         players = get_players()
-        rankings, _, _ = load_dynasty_rankings(league, rosters, players)
+        data = load_dynasty_data(league)
+        rankings, _, _ = load_dynasty_rankings(league, rosters, players, data)
     except (requests.RequestException, ValueError) as error:
         st.error(f"Could not load dynasty free agents: {error}")
         return
@@ -33,6 +35,8 @@ def show_adds():
     candidates = {pid: players[pid] for pid in free.index}
     free["Injury"] = free.index.map(lambda pid: candidates[pid].get("injury"))
     free = free.rename(columns={"Rank": "Overall rank"})
+    free = free.join(season_trends(data, free.index))
+    config = season_columns(data)
     st.caption(
         "Overall rank, tier and value match Dynasty Values. Players appear under every eligible slot "
         "using their best position's value. Check waiver availability in Sleeper."
@@ -46,9 +50,9 @@ def show_adds():
         st.dataframe(
             adds[[
                 "Player", "Dynasty value", "Tier", "Overall rank", "Pos", "Best pos", "NFL Team",
-                "Age", "NFL pick", "Injury", "GP", "Weighted Pts/G",
+                "Season PPG", "PPG change", "Age", "NFL pick", "Injury", "GP", "Weighted Pts/G",
             ]],
-            hide_index=True,
+            hide_index=True, column_config=config,
         )
 
 

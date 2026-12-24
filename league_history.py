@@ -93,7 +93,10 @@ def completed_transactions(league_id):
         for row in records(f"league/{league_id}/transactions/{week}"):
             if row.get("status") == "complete":
                 transactions.setdefault(row["transaction_id"], {**row, "leg": row.get("leg", week)})
-    return sorted(transactions.values(), key=lambda row: row.get("status_updated") or row.get("created") or 0,
+    rows = list(transactions.values())
+    if all(row.get("status_updated") or row.get("created") for row in rows):
+        return sorted(rows, key=lambda row: row.get("status_updated") or row["created"], reverse=True)
+    return sorted(rows, key=lambda row: (int(row.get("leg") or 0), row.get("status_updated") or row.get("created") or 0),
                   reverse=True)
 
 

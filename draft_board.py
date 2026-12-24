@@ -33,7 +33,7 @@ def draft_board(settings, rosters, users, trades, year):
         for team in rosters
     }
     transfers = {
-        (trade["round"], trade["roster_id"]): trade["owner_id"]
+        (int(trade["round"]), int(trade["roster_id"])): int(trade["owner_id"])
         for trade in trades if str(trade["season"]) == str(year)
     }
     rows = []
@@ -51,10 +51,10 @@ def draft_board(settings, rosters, users, trades, year):
     return pd.DataFrame(rows)
 
 
-def latest_mock(mocks, picks):
+def compatible_mocks(mocks, picks):
     """Only project dated non-premium Superflex mocks with actual selections."""
     if picks.empty or mocks.empty:
-        return None
+        return mocks.iloc[:0]
     dates = pd.to_datetime(mocks["published"], errors="coerce", utc=True, format="mixed")
     eligible = (
         mocks["format"].eq("Superflex")
@@ -63,15 +63,36 @@ def latest_mock(mocks, picks):
         & mocks["mock_id"].isin(picks["mock_id"])
         & dates.notna()
     )
-    if not eligible.any():
-        return None
-    return mocks.loc[dates[eligible].idxmax()]
+    return mocks.loc[dates[eligible].sort_values(ascending=False, kind="stable").index]
+
+
+def latest_mock(mocks, picks):
+    editions = compatible_mocks(mocks, picks)
+    return None if editions.empty else editions.iloc[0]
+
+
+def mock_movement(editions, picks):
+    """Compare overall pick numbers in the two latest compatible mocks, each at its own width."""
+    current, prior = editions.iloc[:2]["mock_id"]
+    keys = ["player", "position"]
+    selected = []
+    for mock, column in ((current, "Latest"), (prior, "Previous")):
+        rows = overall_picks(picks[picks["mock_id"] == mock]).dropna(subset=keys)
+        rows = rows.drop_duplicates(keys, keep=False).rename(columns={"overall_pick": column})
+        selected.append(rows[keys + [column]])
+    movement = selected[0].merge(selected[1], on=keys, validate="one_to_one")
+    movement["Moved up"] = movement["Previous"] - movement["Latest"]
+    return movement.sort_values("Moved up", ascending=False)
+
+
+def overall_picks(picks):
+    width = picks["pick_in_round"].max()
+    return picks.assign(overall_pick=(picks["round"] - 1) * width + picks["pick_in_round"])
 
 
 def project_picks(board, picks):
     """Map source slots to overall picks before joining to a possibly different league size."""
-    width = picks["pick_in_round"].max()
-    selections = picks.assign(overall_pick=(picks["round"] - 1) * width + picks["pick_in_round"])
+    selections = overall_picks(picks)
     return board.merge(
         selections[["overall_pick", "player", "position", "school"]],
         on="overall_pick", how="left", validate="one_to_one",

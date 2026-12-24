@@ -2,6 +2,7 @@
 ## Points are computed like Sleeper does: each weekly stat multiplied by the league's scoring setting for it.
 
 from decimal import Decimal
+from statistics import mean
 
 import pandas as pd
 import requests
@@ -24,7 +25,8 @@ FLEX_SLOTS = {
     "IDP_FLEX": ("IDP Flex", ("DL", "LB", "DB")),
 }
 
-TOTALS_COLUMNS = ["Player", "Pos", "NFL Team", "Fantasy Team", "Total Pts", "GP", "Pts/G", "positions"]
+TOTALS_COLUMNS = ["Player", "Pos", "NFL Team", "Fantasy Team", "Total Pts", "GP", "Pts/G",
+                  "Scores", "Last vs prior", "positions"]
 
 
 def _get_json(path):
@@ -164,8 +166,18 @@ def player_owners(rosters, users):
     }
 
 
+def scoring_trend(scores):
+    """Compare the latest observed result with earlier appearances, not missed games."""
+    played = [score for score in scores if score is not None]
+    return {
+        "Scores": scores,
+        "Last vs prior": round(played[-1] - mean(played[:-1]), 2) if len(played) > 1 else None,
+    }
+
+
 def season_totals(weekly_points, players, owners):
     """Total points, games played and points per game for each player across the given weeks."""
+    weekly_points = list(weekly_points)
     totals = {}
     for points_by_player in weekly_points:
         for player_id, points in points_by_player.items():
@@ -185,6 +197,7 @@ def season_totals(weekly_points, players, owners):
             "Total Pts": cents / 100,
             "GP": games,
             "Pts/G": round(cents / games) / 100,
+            **scoring_trend([week.get(player_id) for week in weekly_points]),
             "positions": player["positions"],
         })
     return pd.DataFrame(rows, columns=TOTALS_COLUMNS)

@@ -29,6 +29,14 @@ def result(asset, points, realized, forecasts, notes, off_roster=False):
     }
 
 
+def season_fraction(data):
+    """Use scheduled games, falling back to week counts for histories without game counts."""
+    fraction = getattr(data, "played_fraction", None)
+    if fraction is not None:
+        return fraction
+    return len(data.current) / (len(data.current) + (data.remaining or 0)) if data.current else 0
+
+
 def player_return(outlook, pid, year, after_week=0, name=None):
     """Keep retired players' scored weeks, never credit weeks before acquisition."""
     data = outlook.data
@@ -50,7 +58,7 @@ def player_return(outlook, pid, year, after_week=0, name=None):
                 notes.append(f"No {season} benchmark")
             continue
         if season == data.season and data.remaining:
-            value *= len(weeks) / (len(weeks) + data.remaining)
+            value *= season_fraction(data)
         realized += value
     forecasts = {y: p.value for y, p in outlook.project(pid).items()}
     if pid not in outlook.positions:
@@ -104,6 +112,15 @@ def cutoff_week(trade, schedule):
     starts = [game for game in schedule if game.get("date")]
     if date and starts and len(starts) == len(schedule):
         return max((game["week"] for game in starts if str(game["date"])[:10] <= date), default=0)
+    return int(trade.get("leg") or 0)
+
+
+def first_unsettled_week(trade, schedule):
+    """Before a deal, use weeks whose last scheduled game predates the trade."""
+    date = trade_date(trade)
+    if date and schedule and all(game.get("date") for game in schedule):
+        return min((game["week"] for game in schedule if str(game["date"])[:10] >= date),
+                   default=max(game["week"] for game in schedule) + 1)
     return int(trade.get("leg") or 0)
 
 
@@ -176,3 +193,15 @@ def trade_report(trade, year, labels, outlook, selected, capital, schedule):
             "Net total": None if unpriced else net("Total"),
         })
     return summaries, details
+
+
+def trade_trend(rows, roster):
+    """Walk one team's priced deals from oldest to newest; never net opposing sides together."""
+    deals = [row for row in reversed(rows) if row["Roster"] == roster and row["Net total"] is not None]
+    if not deals:
+        return pd.DataFrame()
+    frame = pd.DataFrame(deals)
+    columns = ["Net realized", "Net potential", "Net total"]
+    trend = frame[columns].cumsum().round(2)
+    trend.insert(0, "Deal", [f"{i:02} · {row['Date']}" for i, row in enumerate(deals, 1)])
+    return trend

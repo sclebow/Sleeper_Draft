@@ -12,6 +12,7 @@ from season_analysis import (
     starter_limits,
 )
 from season_data import get_league, get_nfl_state, get_players, get_schedule, get_week_points
+from trends import score_columns
 from top_scorers import (
     current_nfl_week,
     player_owners,
@@ -25,7 +26,7 @@ st.set_page_config(
 )
 
 
-def show_prediction_windows(season, scoring_settings, slots, limits):
+def show_prediction_windows(season, scoring_settings, players, slots, limits):
     st.subheader(f"Next-week prediction accuracy · {season}")
     st.caption(
         "The best lookback gives the lowest average error in fantasy points. We predict each "
@@ -44,7 +45,6 @@ def show_prediction_windows(season, scoring_settings, slots, limits):
                 history[week] = get_week_points(season, week, scoring_settings)
                 if not history[week]:
                     raise ValueError(f"Sleeper has no stats for week {week} of {season}.")
-            players = get_players()
     except (requests.RequestException, ValueError) as error:
         st.error(f"Could not load prediction history: {error}")
         return {}, {}
@@ -59,7 +59,12 @@ def show_prediction_windows(season, scoring_settings, slots, limits):
     return lookbacks, history
 
 
-league, rosters, users = get_league(DEFAULT_LEAGUE_ID)
+try:
+    league, rosters, users = get_league(DEFAULT_LEAGUE_ID)
+    players = get_players()
+except (requests.RequestException, ValueError) as error:
+    st.error(f"Could not load the league or players: {error}")
+    st.stop()
 season = league["season"]
 scoring_settings = league["scoring_settings"]
 slots = starting_slots(league["roster_positions"])
@@ -75,14 +80,18 @@ if st.toggle("Show best prediction window by position"):
         "dedicated starters eligible there. The same filter applies to the rankings below.",
     ):
         limits = starter_limits(league["roster_positions"], len(rosters))
-    lookbacks, history = show_prediction_windows(season, scoring_settings, slots, limits)
+    lookbacks, history = show_prediction_windows(season, scoring_settings, players, slots, limits)
 
 weeks_col, limit_col = st.columns(2)
 if lookbacks:
     weeks_col.markdown("**Last X weeks**  \nAutomatic by position · completed weeks only")
     end_week = max(history)
 else:
-    current_week = current_nfl_week(league, get_nfl_state())
+    try:
+        current_week = current_nfl_week(league, get_nfl_state())
+    except (requests.RequestException, ValueError) as error:
+        st.error(f"Could not determine the current week: {error}")
+        st.stop()
     weeks_back = weeks_col.number_input(
         "Last X weeks",
         min_value=1,
@@ -91,13 +100,18 @@ else:
         step=1,
         help=f"Between 1 and the current week ({current_week}).",
     )
-    end_week = current_week if get_week_points(season, current_week, scoring_settings) else current_week - 1
+    try:
+        end_week = current_week if get_week_points(season, current_week, scoring_settings) else current_week - 1
+        history = {}
+        for week in range(max(1, end_week - weeks_back + 1), end_week + 1):
+            history[week] = get_week_points(season, week, scoring_settings)
+            if not history[week]:
+                raise ValueError(f"No stats for week {week}.")
+    except (requests.RequestException, ValueError) as error:
+        st.error(f"Could not load scoring history: {error}")
+        st.stop()
     lookbacks = dict.fromkeys(slots, weeks_back)
     limits = None
-    history = {
-        week: get_week_points(season, week, scoring_settings)
-        for week in range(max(1, end_week - weeks_back + 1), end_week + 1)
-    }
     if end_week < current_week:
         st.caption(f"Week {current_week} has no stats yet.")
 limit = limit_col.number_input("Players per position", min_value=1, max_value=50, value=10, step=1)
@@ -106,8 +120,10 @@ if end_week < 1:
     st.info(f"No {season} regular season games have been played yet.")
     st.stop()
 
-rankings = position_rankings(history, get_players(), player_owners(rosters, users), lookbacks, limit, limits)
+rankings = position_rankings(history, players, player_owners(rosters, users), lookbacks, limit, limits)
 st.caption(f"{season} regular season · League scoring · Includes free agents")
+st.caption("Weekly points run oldest to newest. Last vs prior compares the last game with earlier games "
+           "in the window, skipping missed weeks. Live scores may change.")
 
 column_config = {
     "Total Pts": st.column_config.NumberColumn(format="%.2f"),
@@ -124,4 +140,5 @@ for slot in slots:
     st.caption(f"Week {end_week}" if start_week == end_week else f"Weeks {start_week}–{end_week}")
     if limits:
         st.caption(f"Starter range: top {limits[slot]} by season points per game, including ties.")
-    st.dataframe(rankings[slot], hide_index=True, column_config=column_config)
+    weeks = [w for w in history if w >= start_week]
+    st.dataframe(rankings[slot], hide_index=True, column_config={**column_config, **score_columns(weeks)})
