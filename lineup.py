@@ -5,17 +5,21 @@ from statistics import mean
 
 from scipy.optimize import linear_sum_assignment
 
-from season_analysis import best_lookbacks, depth_totals, points_allowed, prediction_windows, starter_limits
-from top_scorers import eligible_positions, lineup_slots, roster_player_ids, slot_label
+from season_analysis import (
+    best_lookbacks, depth_totals, points_allowed, prediction_windows, primary_position, starter_limits,
+)
+from top_scorers import eligible_positions, lineup_slots, on_nfl_roster, roster_player_ids, slot_label
 
 LOCKED_STATUSES = {"in_progress", "complete"}
 UNAVAILABLE = {"Inactive", "Injured Reserve", "Suspended", "Sus", "Out", "IR", "PUP", "Doubtful", "NFI"}
 DEPTH_NOTE = (
     "Role avg uses Sleeper's daily depth chart and positive fantasy points from completed weeks "
-    "this season. Weekly scoring rank estimates past roles: QB2, for example, "
-    "uses the team's total second-highest QB scores divided by its total top QB scores. "
-    "Outside QB and kicker, only games missed by teammates now ahead are adjusted. "
-    "Unlisted players and positions without team history keep their average."
+    "this season. Weekly scoring rank estimates past roles. When a starter returns, a QB2's "
+    "relief production is scaled by the team's second-to-first QB scoring ratio. Games already "
+    "spent behind the starter aren't discounted again. For shared roles, only games missed by "
+    "teammates now ahead are adjusted. "
+    "Unlisted players and positions without team history keep their average. For equally specific "
+    "slots, the player's NFL position takes priority."
 )
 
 
@@ -78,7 +82,7 @@ def week_games(schedule, week):
 
 def is_available(player):
     return (
-        player.get("active") is not False
+        on_nfl_roster(player)
         and player.get("status") not in UNAVAILABLE
         and player.get("injury") not in UNAVAILABLE
     )
@@ -136,18 +140,19 @@ def role_average(pid, chart, weeks, matchups, base, totals):
 
     rank = 1 + len(ahead)
     production = totals.get(rank, 0)
-    if role in {"QB", "K", "PK"}:
-        # Both QBs can register a game when one leaves early. That isn't a timeshare.
-        return label, base * production / totals[1]
-
     # Scale each game's production from the role then to the role now.
     adjusted = []
     for week in weeks:
         results = matchups[week]
         opponent, score = results[pid]
-        played = sum(other in results and results[other][0] == opponent for other in ahead)
+        # A QB or kicker can take over mid-game despite the starter recording stats.
+        played = sum(
+            other in results and results[other][0] == opponent
+            and (role not in {"QB", "K", "PK"} or results[other][1] >= score)
+            for other in ahead
+        )
         previous = totals.get(1 + played, 0)
-        adjusted.append(score * production / previous if previous and played < len(ahead) else score)
+        adjusted.append(score * production / previous if score > 0 and previous and played < len(ahead) else score)
     return label, mean(adjusted)
 
 
@@ -168,7 +173,11 @@ def project_players(candidates, players, limits, schedule, week, matchups):
         eligible = [slot for slot in limits if not positions.isdisjoint(eligible_positions(slot))]
         if not eligible:
             continue
-        position = min(eligible, key=lambda slot: len(eligible_positions(slot)))
+        player = players[pid]
+        primary = primary_position(player)
+        position = min(eligible, key=lambda slot: (
+            len(eligible_positions(slot)), primary not in eligible_positions(slot), slot
+        ))
         lookback = windows.get(position)
         weeks = [
             w for w, points in history.items()
@@ -185,8 +194,7 @@ def project_players(candidates, players, limits, schedule, week, matchups):
             factors[position] = matchup_factors(rankings)
         factor = factors[position].get(opponent, 1)
         base = mean(history[w][pid] for w in weeks)
-        player = players[pid]
-        totals = team_totals.get((player["team"], player["positions"][0]))
+        totals = team_totals.get((player["team"], primary))
         depth, adjusted = role_average(pid, chart, weeks, matchups, base, totals)
         details[pid] = {
             "NFL depth": depth,
@@ -224,10 +232,11 @@ def suggest_free_agents(rosters, players, roster_positions, schedule, week, matc
     for slot in limits:
         eligible = set(eligible_positions(slot))
         picks = [pid for pid in ranked if not eligible.isdisjoint(players[pid]["positions"])]
-        suggestions[slot] = [
-            {"Rank": rank, **player_row(players[pid], games, details[pid])}
-            for rank, pid in enumerate(picks[:limit], start=1)
-        ]
+        suggestions[slot] = []
+        for index, pid in enumerate(picks[:limit]):
+            if not index or details[pid]["Projected"] != details[picks[index - 1]]["Projected"]:
+                rank = index + 1
+            suggestions[slot].append({"Rank": rank, **player_row(players[pid], games, details[pid])})
     return suggestions
 
 
@@ -236,7 +245,7 @@ def suggest_lineup(roster, players, roster_positions, team_count, schedule, week
     slots = lineup_slots(roster_positions)
     locked = locked_starters(starters, players, games)
     unavailable = set(roster.get("reserve") or []) | set(roster.get("taxi") or [])
-    active = (pid for pid in roster.get("players") or [] if pid not in unavailable)
+    active = sorted(roster_player_ids(roster) - unavailable)
     candidates = available_players(active, players, games)
     limits = starter_limits(roster_positions, team_count)
     details = project_players(candidates, players, limits, schedule, week, matchups)

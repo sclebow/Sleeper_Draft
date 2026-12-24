@@ -40,11 +40,8 @@ def clean_text(value):
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
-def discover_mock_articles():
-    """
-    Follow the series archive pagination and collect 2027 rookie
-    mock draft article URLs.
-    """
+def discover_mock_articles(year):
+    """Follow the series archive pagination and collect rookie mocks for the draft year."""
     article_urls = set()
     visited_pages = set()
     next_page = SERIES_URL
@@ -63,7 +60,7 @@ def discover_mock_articles():
             if "/mock/" not in href:
                 continue
 
-            if "2027" in title.lower() and "rookie mock draft" in title.lower():
+            if str(year) in title and "rookie mock draft" in title.lower():
                 article_urls.add(href.split("#")[0])
 
         # Find the archive's Next pagination link.
@@ -277,10 +274,7 @@ def parse_mock_article(url):
     else:
         league_format = None
 
-    tep = "TEP" if (
-        "tight end premium" in combined_text
-        or re.search(r"\btep\b", combined_text)
-    ) else None
+    tep = "TEP" if re.search(r"\b(?:tep|(?:te|tight end) premium)\b", combined_text) else None
 
     mock = {
         "mock_id": url.rstrip("/").split("/")[-1],
@@ -302,9 +296,9 @@ def parse_mock_article(url):
     return mock, picks
 
 
-def scrape_dynasty_nerds(verbose=False):
+def scrape_dynasty_nerds(verbose=False, year=2027):
     """Main scraper: discover articles and build two DataFrames."""
-    article_urls = discover_mock_articles()
+    article_urls = discover_mock_articles(year)
 
     if verbose:
         print(f"\nFound {len(article_urls)} candidate articles.")

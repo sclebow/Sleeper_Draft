@@ -4,7 +4,7 @@ import requests
 import streamlit as st
 
 from dynasty import draft_profiles
-from season_analysis import completed_weeks
+from season_analysis import FINISHED, completed_weeks
 from season_data import get_recent_matchup_points, get_schedule, get_week_points
 from top_scorers import TIMEOUT
 
@@ -24,15 +24,13 @@ def get_draft_profiles():
 
 def scoring_history(season, scoring, live=False):
     schedule = get_schedule(season)
-    if not live:
-        schedule = [game for game in schedule if game["status"] not in {"canceled", "cancelled"}]
     weeks = set(completed_weeks(schedule))
     recent = set()
     if live:
         finals = {game["week"] for game in schedule if game["status"] == "complete"}
         if finals:
             recent = (finals - weeks) | {max(finals)}
-    elif not weeks or any(game["status"] != "complete" for game in schedule):
+    elif not weeks or any(game["status"] not in FINISHED for game in schedule):
         raise ValueError("Incomplete regular-season schedule.")
     history = []
     for week in sorted(weeks | recent):

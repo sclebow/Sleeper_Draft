@@ -2,7 +2,7 @@ import requests
 import streamlit as st
 
 from league_config import DEFAULT_LEAGUE_ID
-from season_analysis import highlight_matchups, points_allowed
+from season_analysis import FINISHED, highlight_matchups, points_allowed
 from season_data import get_league, get_matchup_points, get_players, get_schedule, select_roster
 from top_scorers import slot_label, starting_slots
 
@@ -33,7 +33,7 @@ st.caption(
 )
 if not weeks:
     st.info("No games have finished yet. Rankings will appear after the first results.")
-if any(game["status"] != "complete" for game in schedule):
+if any(game["status"] not in FINISHED for game in schedule):
     st.caption("Remaining opponents: vs = home, @ = away, from the ranked team's perspective.")
     if roster:
         st.caption("Yellow marks opponents with a player on your selected roster eligible at this position.")

@@ -8,16 +8,27 @@ from top_scorers import (
     eligible_players,
     eligible_positions,
     lineup_slots,
+    roster_player_ids,
     season_totals,
     slot_label,
     top_scorers,
 )
 
 
+CANCELED = {"canceled", "cancelled"}
+FINISHED = CANCELED | {"complete"}
+
+
 def completed_weeks(schedule):
-    weeks = {game["week"] for game in schedule}
-    unfinished = {game["week"] for game in schedule if game["status"] != "complete"}
+    weeks = {game["week"] for game in schedule if game["status"] == "complete"}
+    unfinished = {game["week"] for game in schedule if game["status"] not in FINISHED}
     return sorted(weeks - unfinished)
+
+
+def primary_position(player):
+    positions = player["positions"]
+    role = player.get("depth_chart_position")
+    return role if role in positions else positions[0]
 
 
 def depth_totals(schedule, weekly_matchups, players):
@@ -38,7 +49,7 @@ def depth_totals(schedule, weekly_matchups, players):
                 continue
             # Negative points cannot represent a share of the team's production.
             if points > 0:
-                scores[team, players[pid]["positions"][0]].append(points)
+                scores[team, primary_position(players[pid])].append(points)
         for key, values in scores.items():
             for rank, points in enumerate(sorted(values, reverse=True), start=1):
                 totals[key][rank] += points
@@ -57,7 +68,8 @@ def starter_limits(roster_positions, team_count):
 
 
 def starter_mask(averages, limit):
-    return averages.rank(axis=1, method="min", ascending=False) <= limit
+    # Equal point totals can differ by floating-point noise after averaging.
+    return averages.round(10).rank(axis=1, method="min", ascending=False) <= limit
 
 
 def prediction_windows(weekly_points, players, slots, limits=None):
@@ -132,7 +144,7 @@ def position_rankings(history, players, owners, lookbacks, limit, limits=None):
 def highlight_matchups(rankings, roster, players, slot):
     eligible = eligible_players(players, slot)
     teams = {
-        players[pid]["team"] for pid in roster.get("players") or []
+        players[pid]["team"] for pid in roster_player_ids(roster)
         if pid in eligible and players[pid]["team"]
     }
     targets = {f"{prefix} {team}" for team in teams for prefix in ("vs", "@")}
@@ -157,6 +169,8 @@ def points_allowed(schedule, weekly_matchups, players, slot):
 
     allowed = Counter()
     for game in schedule:
+        if game["status"] in CANCELED:
+            continue
         week, home, away = game["week"], game["home"], game["away"]
         if game["status"] == "complete":
             for team in (home, away):
@@ -178,6 +192,8 @@ def points_allowed(schedule, weekly_matchups, players, slot):
             "Games": games[team],
             **{f"Week {week}": weeks.get(week, "Bye") for week in sorted(remaining)},
         })
+    if not rows:
+        raise ValueError("No scheduled or completed games returned.")
     ranked = pd.DataFrame(rows).sort_values("Allowed / game", ascending=False, kind="stable")
     ranked.insert(0, "Rank", ranked["Allowed / game"].rank(ascending=False, method="min").astype("Int64"))
     return ranked

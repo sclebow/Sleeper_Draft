@@ -3,7 +3,7 @@
 import requests
 import streamlit as st
 
-from season_analysis import completed_weeks
+from season_analysis import FINISHED, completed_weeks
 from top_scorers import (
     TIMEOUT,
     current_nfl_week,
@@ -90,7 +90,7 @@ def projection_week(league):
     st.subheader(f"Week {week} · {season}")
     schedule = get_schedule(season)
     games = [game for game in schedule if game["week"] == week]
-    if not games or all(game["status"] == "complete" for game in games):
+    if not games or all(game["status"] in FINISHED for game in games):
         st.info("No games remain this week.")
         st.stop()
     weeks = [w for w in completed_weeks(schedule) if w < week]

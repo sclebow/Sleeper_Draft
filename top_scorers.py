@@ -1,6 +1,8 @@
 ## Helpers for ranking the top fantasy scorers at each of a Sleeper league's starting roster slots.
 ## Points are computed like Sleeper does: each weekly stat multiplied by the league's scoring setting for it.
 
+from decimal import Decimal
+
 import pandas as pd
 import requests
 import truststore
@@ -98,6 +100,19 @@ def eligible_players(players, slot):
     return {pid for pid, player in players.items() if not eligible.isdisjoint(player["positions"])}
 
 
+def on_nfl_roster(player):
+    team = (player.get("team") or "").strip().upper()
+    status = (player.get("status") or "").lower().replace(" ", "")
+    return (
+        team not in {"", "FA", "FREE AGENT", "N/A", "NONE", "UNK"}
+        and player.get("active") is not False
+        and status not in {
+            "retired", "reserve/retired", "inactive", "freeagent", "fa", "unsigned",
+            "released", "cut", "waived", "practicesquad",
+        }
+    )
+
+
 def slot_label(slot):
     if slot in FLEX_SLOTS:
         label, positions = FLEX_SLOTS[slot]
@@ -106,14 +121,13 @@ def slot_label(slot):
 
 
 def score_stats(stats, scoring_settings):
-    return round(
-        sum(
-            value * scoring_settings.get(stat, 0)
-            for stat, value in stats.items()
-            if isinstance(value, (int, float))
-        ),
-        2,
+    # Round once per player-week, without binary float error at half-cent boundaries.
+    points = sum(
+        Decimal(str(value)) * Decimal(str(scoring_settings[stat]))
+        for stat, value in stats.items()
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value and scoring_settings.get(stat)
     )
+    return float(round(points, 2))
 
 
 def week_points(stats, scoring_settings):
@@ -148,11 +162,11 @@ def season_totals(weekly_points, players, owners):
     totals = {}
     for points_by_player in weekly_points:
         for player_id, points in points_by_player.items():
-            total, games = totals.get(player_id, (0.0, 0))
-            totals[player_id] = (total + points, games + 1)
+            total, games = totals.get(player_id, (0, 0))
+            totals[player_id] = (total + round(points * 100), games + 1)
 
     rows = []
-    for player_id, (total, games) in totals.items():
+    for player_id, (cents, games) in totals.items():
         player = players.get(player_id)
         if not player:
             continue
@@ -161,9 +175,9 @@ def season_totals(weekly_points, players, owners):
             "Pos": "/".join(player["positions"]),
             "NFL Team": player["team"],
             "Fantasy Team": owners.get(player_id, "Free Agent"),
-            "Total Pts": round(total, 2),
+            "Total Pts": cents / 100,
             "GP": games,
-            "Pts/G": round(total / games, 2),
+            "Pts/G": round(cents / games) / 100,
             "positions": player["positions"],
         })
     return pd.DataFrame(rows, columns=TOTALS_COLUMNS)
@@ -175,10 +189,10 @@ def top_scorers(totals, slot, limit):
     is_eligible = totals["positions"].map(lambda positions: not eligible.isdisjoint(positions)).astype(bool)
     ranked = (
         totals[is_eligible]
-        .sort_values(["Total Pts", "Pts/G"], ascending=False)
+        .sort_values(["Total Pts", "Pts/G", "Player"], ascending=[False, False, True])
         .head(limit)
         .drop(columns="positions")
         .reset_index(drop=True)
     )
-    ranked.insert(0, "Rank", range(1, len(ranked) + 1))
+    ranked.insert(0, "Rank", ranked["Total Pts"].rank(method="min", ascending=False).astype(int))
     return ranked

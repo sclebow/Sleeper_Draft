@@ -11,7 +11,7 @@ from season_analysis import (
     prediction_windows,
     starter_limits,
 )
-from top_scorers import fetch_players
+from top_scorers import fetch_players, week_points
 
 
 PLAYERS = {
@@ -22,6 +22,18 @@ PLAYERS = {
 
 
 class PredictionTests(unittest.TestCase):
+    def test_league_scores_round_once_per_week_and_equal_averages_survive_cutoff(self):
+        weekly = week_points(
+            {"a": {"rush_yd": 3}, "b": {"rush_yd": 3, "rec_yd": 3}, "c": {"gp": 1}, "d": {}},
+            {"rush_yd": 0.005, "rec_yd": 0.005},
+        )
+        self.assertEqual(weekly, {"a": 0.02, "b": 0.03, "c": 0})
+        players = {pid: {"positions": ["RB"], "team": "LV", "name": pid} for pid in ("a", "b")}
+        history = {1: {"a": 0.1, "b": 0.15}, 2: {"a": 0.2, "b": 0.15}}
+        table = position_rankings(history, players, {}, {"RB": 2}, 10, {"RB": 1})["RB"]
+        self.assertEqual(table["Rank"].tolist(), [1, 1])
+        self.assertEqual(table["Pts/G"].tolist(), [0.15, 0.15])
+
     def test_rankings_use_different_windows_and_the_season_starter_cutoff(self):
         players = {
             "runner": {"positions": ["RB"], "team": "LV", "name": "Starter"},
@@ -74,6 +86,18 @@ class PredictionTests(unittest.TestCase):
 
 
 class PointsAllowedTests(unittest.TestCase):
+    def test_cancellation_is_neither_a_future_game_nor_a_missing_week(self):
+        schedule = [
+            {"week": 1, "home": "BUF", "away": "KC", "status": "complete"},
+            {"week": 1, "home": "LV", "away": "TEN", "status": "cancelled"},
+            {"week": 2, "home": "LV", "away": "TEN", "status": "canceled"},
+        ]
+        self.assertEqual(completed_weeks(schedule), [1])
+        results = points_allowed(schedule, {1: {"runner": ("KC", 10), "passer": ("BUF", 3)}}, PLAYERS, "RB")
+        self.assertEqual(results["Team"].tolist(), ["KC", "BUF"])
+        self.assertNotIn("Week 1", results)
+        self.assertNotIn("Week 2", results)
+
     def test_highlight_only_the_opposing_week_cell_for_an_eligible_player(self):
         players = {"runner": {"positions": ["RB"], "team": "LV"}, "passer": {"positions": ["QB"], "team": "TEN"}}
         schedule = [
@@ -81,7 +105,7 @@ class PointsAllowedTests(unittest.TestCase):
             {"week": 18, "home": "LV", "away": "TEN", "status": "pre_game"},
         ]
         rankings = points_allowed(schedule, {}, players, "RB")
-        styled = highlight_matchups(rankings, {"players": ["runner", "passer"]}, players, "RB")
+        styled = highlight_matchups(rankings, {"taxi": ["runner"], "players": ["passer"]}, players, "RB")
         css = styled.to_html().split("</style>")[0]
         self.assertIn("background-color: #ffeb3b", css)
         self.assertIn("row1_col4", css)
@@ -170,8 +194,14 @@ class DepthChartTests(unittest.TestCase):
         adds = suggest_free_agents(
             [{"players": ["lv1", "ten1", "traded"]}], players, ["QB"], schedule, 3, history, 2
         )
-        # Same 5-point average, but LV's second QBs earned 5/50 vs. TEN's 10/20.
-        self.assertEqual({row["Player"]: row["Role avg"] for row in adds["QB"]}, {"lv2": 0.5, "ten2": 2.5})
+        # Both QBs already scored as backups; do not apply a second discount.
+        self.assertEqual({row["Player"]: row["Role avg"] for row in adds["QB"]}, {"lv2": 5, "ten2": 5})
+        history[2].update(lv1=("TEN", 5), lv2=("TEN", 20), ten1=("LV", 5), ten2=("LV", 10))
+        relief = suggest_free_agents(
+            [{"players": ["lv1", "ten1", "traded"]}], players, ["QB"], schedule, 3, history, 2
+        )
+        # LV's backup scored in relief at a team rate of 5/50. TEN's was 10/20.
+        self.assertEqual({row["Player"]: row["Role avg"] for row in relief["QB"]}, {"lv2": 2, "ten2": 5})
 
     def test_only_missing_teammates_in_the_same_nfl_role_reduce_shared_workloads(self):
         directory = {
@@ -194,6 +224,26 @@ class DepthChartTests(unittest.TestCase):
 
 
 class FreeAgentTests(unittest.TestCase):
+    def test_equal_projections_share_rank_within_each_slot(self):
+        players = {pid: {"name": pid, "team": "LV", "positions": ["RB"]} for pid in ("b", "a", "c")}
+        history = {1: {"a": ("TEN", 9), "b": ("TEN", 9), "c": ("TEN", 8), "other": ("LV", 3)}}
+        rows = suggest_free_agents([{"players": []}], players, ["RB"], DepthChartTests.schedule, 2, history, 3)
+        self.assertEqual([(row["Player"], row["Rank"]) for row in rows["RB"]], [("a", 1), ("b", 1), ("c", 3)])
+
+    def test_dual_position_uses_nfl_role_regardless_of_slot_order(self):
+        players = {
+            "edge": {"name": "Edge", "team": "LV", "positions": ["DL", "LB"], "depth_chart_position": "LB"},
+            "other": {"name": "Other", "team": "LV", "positions": ["DL"]},
+            "backer": {"name": "Backer", "team": "TEN", "positions": ["LB"]},
+        }
+        scores = {1: {"edge": ("TEN", 10), "other": ("TEN", 100), "backer": ("LV", 30)}}
+        for slots in (["DL", "LB"], ["LB", "DL"]):
+            adds = suggest_free_agents(
+                [{"players": ["other", "backer"]}], players, slots, DepthChartTests.schedule, 2, scores, 1
+            )
+            self.assertEqual(adds["DL"][0]["Projected"], 7.5)
+            self.assertEqual(adds["LB"], adds["DL"])
+
     def test_rank_unowned_players_by_adjusted_points_in_each_eligible_slot(self):
         players = {
             "runner": {"name": "Runner", "positions": ["RB"], "team": "LV"},
@@ -205,10 +255,11 @@ class FreeAgentTests(unittest.TestCase):
         scores = {
             "runner": ("TEN", 10), "other": ("LV", 12), "passer": ("LV", 30), "edge": ("TEN", 9)
         }
-        for pid in ("owned", "ir", "rookie", "out", "bye", "locked"):
+        for pid in ("owned", "ir", "rookie", "out", "bye", "locked", "retired"):
             players[pid] = {"name": pid, "positions": ["RB"], "team": "LV"}
             scores[pid] = ("TEN", 20)
         players["out"]["injury"] = "Out"
+        players["retired"]["status"] = "Retired"
         players["bye"]["team"] = "DET"
         players["locked"]["team"] = "KC"
         schedule = [

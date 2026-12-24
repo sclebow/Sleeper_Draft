@@ -42,15 +42,16 @@ st.dataframe(
     hide_index=True,
     column_config={"Year 2+ among breakouts": st.column_config.NumberColumn(format="percent")},
 )
-st.caption("Completed seasons used: " + ", ".join(str(y) for y in sorted(history) if history[y]))
+st.caption("Completed seasons available: " + ", ".join(str(y) for y in sorted(history) if history[y]))
 st.write(
     f"Starter range means finishing among the top {len(rosters)} players in league-scored "
     "season totals per dedicated starting slot, including ties. Positions eligible only through "
     "flex use one slot per team. Each real position is evaluated separately."
 )
 st.caption(
-    f"Only NFL draft picks matched to Sleeper IDs with all {DEVELOPMENT_YEARS} seasons available "
-    "are included. **No breakout** counts everyone who fell short, even if they never scored. "
+    "We match NFL draft picks by Sleeper ID. A draft class is included at a position only if "
+    f"that position had a positive scorer in each of the next {DEVELOPMENT_YEARS} seasons, starting with the draft year. "
+    "**No breakout** counts everyone who fell short, even if they never scored. "
     "This measures fantasy production, not NFL starts. Sources: Sleeper and "
     "[DynastyProcess](https://github.com/dynastyprocess/data)."
 )

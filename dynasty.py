@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from lineup import is_available
-from top_scorers import eligible_positions, lineup_slots, roster_player_ids, starting_slots
+from top_scorers import eligible_positions, lineup_slots, on_nfl_roster, roster_player_ids, starting_slots
 
 
 DRAFT_GAMES = 3  # In full-weight current-season games.
@@ -37,9 +37,13 @@ class Trend(NamedTuple):
     rate: float
     samples: int
     error: float | None
+    latest_lag: int | None = 0
 
     def weight(self, lag):
-        return self.rate**lag if lag <= self.years else 0
+        if self.latest_lag is None:
+            return 0
+        distance = lag - self.latest_lag
+        return self.rate**distance if 0 <= distance <= self.years else 0
 
 
 def draft_profiles(content):
@@ -67,25 +71,18 @@ def league_positions(players, slots):
     }
 
 
-def on_nfl_roster(player):
-    team = (player.get("team") or "").strip().upper()
-    status = (player.get("status") or "").lower().replace(" ", "")
-    return (
-        team not in {"", "FA", "FREE AGENT", "N/A", "NONE", "UNK"}
-        and player.get("active") is not False
-        and status not in {
-            "retired", "reserve/retired", "inactive", "freeagent", "fa", "unsigned",
-            "released", "cut", "waived", "practicesquad",
-        }
-    )
+def starter_counts(slots, team_count, positions):
+    dedicated = Counter(lineup_slots(slots))
+    return {pos: team_count * max(1, dedicated[pos]) for pos in positions}
 
 
 def fit_retention(seasons, positions):
     """Backtest lookback and decay on the same next-game targets, oldest season first."""
     seasons = tuple(seasons)
     samples = defaultdict(list)
+    latest = {}
     past = []
-    for season in seasons:
+    for index, season in enumerate(seasons):
         running = {}
         for week in season:
             for pid, score in week.items():
@@ -101,13 +98,17 @@ def fit_retention(seasons, positions):
                     for position in positions[pid]:
                         samples[position].append(sample)
                 running[pid] = points + score, games + 1
+        # Before the season starts, even a zero-year window needs a scoring baseline.
+        for pid in running:
+            for pos in positions[pid]:
+                latest[pos] = len(seasons) - 1 - index
         past.append(running)
 
     trends = {}
     for position in sorted({pos for group in positions.values() for pos in group}):
         rows = samples[position]
         if not rows:
-            trends[position] = Trend(1, 1.0, 0, None)
+            trends[position] = Trend(1, 1.0, 0, None, latest.get(position))
             continue
         actual, points, games, *lags = np.asarray(rows, dtype=float).T
         error = round(float(abs(points / games - actual).mean()), 10)
@@ -122,7 +123,7 @@ def fit_retention(seasons, positions):
                 # Prefer fewer years on a tie, then less decay within the window.
                 best = min(best, (error, years, -rate))
         error, years, negative_rate = best
-        trends[position] = Trend(years, -negative_rate, len(rows), error)
+        trends[position] = Trend(years, -negative_rate, len(rows), error, latest[position])
     return trends
 
 
@@ -140,17 +141,16 @@ def season_games(history):
 def position_development(players, slots, team_count, profiles, history):
     """Compare complete draft cohorts, including players who never scored."""
     positions = league_positions(players, slots)
-    counts = Counter(lineup_slots(slots))
+    counts = starter_counts(slots, team_count, {pos for group in positions.values() for pos in group})
     starters = defaultdict(set)
     for year, weeks in history.items():
         scores = defaultdict(dict)
         for pid, (total, _) in season_games(weeks).items():
             for pos in positions.get(pid, ()):
                 if total > 0:
-                    scores[pos][pid] = total
+                    scores[pos][pid] = round(total, 2)
         for pos, totals in scores.items():
-            limit = team_count * max(1, counts[pos])
-            cutoff = sorted(totals.values(), reverse=True)[:limit][-1]
+            cutoff = sorted(totals.values(), reverse=True)[:counts[pos]][-1]
             starters[year, pos] = {pid for pid, score in totals.items() if score >= cutoff}
 
     cohorts = defaultdict(list)
@@ -158,9 +158,9 @@ def position_development(players, slots, team_count, profiles, history):
         if not profile.pick or not profile.year:
             continue
         years = range(profile.year, profile.year + DEVELOPMENT_YEARS)
-        if not all(history.get(year) for year in years):
-            continue
         for pos in positions.get(pid, ()):
+            if not all((year, pos) in starters for year in years):
+                continue
             first = next((i for i, year in enumerate(years, 1) if pid in starters[year, pos]), None)
             cohorts[pos].append(first)
 
@@ -230,19 +230,21 @@ def age_factor(curve, future_weight, age):
     if not curve or not age or future_weight <= 0:
         return 1.0
     low, high = curve["ages"]
+    persistence = min(max(curve["persistence"], 0), 1)
     level = total = weights = 1.0
     for year in range(1, AGE_HORIZON + 1):
-        # Hold the yearly change constant beyond the ages seen in the data.
-        level += curve["base"] + curve["slope"] * min(max(age + year - 1, low), high)
-        total += future_weight**year * max(0.0, level)
+        # Only the fitted share of last year's deviation from average carries forward.
+        change = curve["base"] + curve["slope"] * min(max(age + year - 1, low), high)
+        level = max(0.0, 1 + change + persistence * (level - 1))
+        total += future_weight**year * level
         weights += future_weight**year
     return total / weights
 
 
-def production_value(capital, points, games, benchmark):
-    # Draft capital gives way to observed scoring production.
+def production_value(capital, points, games, benchmark, observed_games):
+    # Aging out of the scoring window must not restore a veteran's rookie draft credit.
     production = max(0, points) / benchmark if benchmark else 0
-    return (production + DRAFT_GAMES * capital) / (games + DRAFT_GAMES)
+    return production / (games + DRAFT_GAMES) + DRAFT_GAMES * capital / (observed_games + DRAFT_GAMES)
 
 
 def weekly_replacements(histories, positions, free_agents, trends):
@@ -284,16 +286,19 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
     positions = league_positions(players, slots)
     pool = {pid: real for pid, real in positions.items() if on_nfl_roster(players[pid])}
     trends = fit_retention(reversed(histories), positions)
+    counts = starter_counts(slots, len(rosters), trends)
     free_agents = {
         pid for pid in pool if pid not in owners and is_available(players[pid])
     }
     weekly = weekly_replacements(histories, positions, free_agents, trends)
     points, weighted_games, appearances = Counter(), Counter(), Counter()
+    observed_games = Counter()
     for lag, history in enumerate(histories):
         for week in history:
             for pid, score in week.items():
                 if pid not in pool or not score:
                     continue
+                observed_games[pid] += 1
                 for position in pool[pid]:
                     weight = trends[position].weight(lag)
                     if not weight:
@@ -309,17 +314,19 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
 
     # Select the reference players by total production, not one-game PPG outliers.
     benchmarks, replacement, scarcity = {}, {}, {}
-    team_count = len(rosters)
     for position, ids in by_position.items():
+        limit = counts[position]
         ranked = sorted(ids, key=points.get, reverse=True)
-        leaders = ranked[:team_count]
-        benchmarks[position] = sum(points[p] for p in leaders) / sum(weighted_games[p] for p in leaders)
+        leaders = ranked[:limit]
+        cutoff = round(points[leaders[-1]], 10)
+        peers = [key for key in ranked if round(points[key], 10) >= cutoff]
+        benchmarks[position] = sum(points[p] for p in peers) / sum(weighted_games[p] for p in peers)
 
         # Compare like ranks. Missing replacements contribute zero, not a smaller denominator.
         free = [key for key in ranked if key[0] in free_agents]
         replacement[position] = sum(
             points[agent] / points[leader] for agent, leader in zip(free, leaders)
-        ) / team_count
+        ) / limit
         # Discount the remaining premium when waivers also produce weekly standouts.
         weekly_level = weekly[position][1] if position in weekly else 0
         scarcity[position] = (1 - replacement[position]) * (1 - weekly_level)
@@ -329,7 +336,7 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
         age = players[pid].get("age") or (profiles[pid].age if pid in profiles else None)
         if age:
             ages[pid] = age
-    curves, counts = fit_aging(histories, positions, ages, benchmarks)
+    curves, age_samples = fit_aging(histories, positions, ages, benchmarks)
 
     # Age matters less where free agents score like starters or production doesn't persist.
     future_weights = {}
@@ -348,7 +355,9 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
         factors, values = {}, {}
         for pos in real:
             factors[pos] = 1.0 if pos == "DEF" else age_factor(curves.get(pos), future_weights.get(pos, 0), age)
-            base = production_value(capital, points[pid, pos], weighted_games[pid, pos], benchmarks.get(pos))
+            base = production_value(
+                capital, points[pid, pos], weighted_games[pid, pos], benchmarks.get(pos), observed_games[pid]
+            )
             values[pos] = factors[pos] * base * scarcity.get(pos, 1)
         best = max(values, key=values.get)
         score = round(100 * values[best], 2)
@@ -376,7 +385,8 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
     rankings.insert(0, "Rank", rankings["Dynasty value"].rank(method="min", ascending=False).astype(int))
     age_model = {
         position: {
-            "samples": counts.get(position, 0),
+            "samples": age_samples.get(position, 0),
+            "starters": counts[position],
             "peak": peak_age(curves[position]) if position in curves else None,
             "ages": curves[position]["ages"] if position in curves else None,
             "persistence": curves[position]["persistence"] if position in curves else None,

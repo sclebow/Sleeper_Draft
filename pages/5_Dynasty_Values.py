@@ -54,7 +54,7 @@ def show_rankings():
     with st.expander("Which positions are easiest to replace?"):
         show_waivers(aging, len(rosters))
     with st.expander("How dynasty value is estimated"):
-        show_model(trends, aging, len(rosters))
+        show_model(season, trends, aging)
 
 
 def show_table(rankings, labels):
@@ -110,7 +110,7 @@ def show_waivers(models, team_count):
     )
     st.dataframe([
         {
-            "Position": pos, "Waiver discount": percent(model["discount"]),
+            "Position": pos, "Starter range": model["starters"], "Waiver discount": percent(model["discount"]),
             "Free-agent depth": percent(model["replacement"]),
             "Top-5 FA weeks": percent(model["top_five_rate"]),
             "Weekly FA level": percent(model["weekly_level"]),
@@ -118,9 +118,10 @@ def show_waivers(models, team_count):
         for pos, model in sorted(models.items(), key=lambda item: -item[1]["discount"])
     ], hide_index=True)
     st.write(
-        f"Free-agent depth compares the top {team_count} available players with the top {team_count} "
-        "overall at their position by weighted total points. We average the ratios rank by rank, "
-        "counting missing replacements as zero."
+        f"Starter range is {team_count} teams times the number of dedicated starting slots, "
+        "using one slot per team for flex-only positions. Free-agent depth compares that many "
+        "available players with the same number overall by weighted total points. We average "
+        "the ratios rank by rank, counting missing replacements as zero."
     )
     st.write(
         "Top-5 FA weeks shows how often a current free agent finished in the top five, including ties. "
@@ -145,18 +146,20 @@ def describe_peak(model):
     return f"After {high:g}" if model["peak"] > high else f"{model['peak']:.1f}"
 
 
-def show_model(trends, aging, team_count):
+def show_model(season, trends, aging):
     st.write(
         "For each position, we replay past games in order and predict each player's next score "
         f"from earlier games only. We test zero to {HISTORY_YEARS} prior seasons with "
         "annual weights from 1% to 100%. We use the fewest prior years that minimize mean absolute "
-        "error on the same targets. Each year back applies the weight again; earlier years are excluded. "
+        "error on the same targets. We start with the latest season with scoring at that position. "
+        "Each year back applies the weight again; earlier scores are excluded. "
         "Without comparisons we include one prior season at full weight. Byes, missed games and "
         "zero-point games are skipped. Negative scores count."
     )
     st.dataframe([
         {
-            "Position": position, "Prior years": trend.years,
+            "Position": position, "Latest season": season - trend.latest_lag if trend.latest_lag is not None else None,
+            "Prior years": trend.years,
             "Annual weight": percent(trend.rate), "Next-game comparisons": trend.samples,
             "Mean absolute error": round(trend.error, 2) if trend.error is not None else None,
         }
@@ -165,16 +168,17 @@ def show_model(trends, aging, team_count):
     st.write(
         "This is a relative score, not a trade price. A score of 100 represents the production "
         "of a top player at the position before age, draft and waiver adjustments. Scores can exceed 100. "
-        f"Each position's benchmark is the combined weighted points per game of its top {team_count} "
-        "players by weighted total points. We compare players only with others at the same position, "
+        "Each position's benchmark is the combined weighted points per game of its starter range "
+        "by weighted total points, including ties. We compare players only with others at the same position, "
         "never with a flex pool. Best pos shows which position gives the highest value after all "
         "adjustments. Weighted Pts/G and Pos benchmark use that position. GP counts nonzero games "
-        "in the selected window once. Players without scoring history can still earn draft credit."
+        "in the selected window once."
     )
     st.write(
-        f"NFL draft capital counts as {DRAFT_GAMES} current-season games at 64 / (63 + overall pick) of the benchmark. "
-        "That gives the first pick full credit and pick 65 half credit. Undrafted or unmatched "
-        "players get no draft credit. Players without games can still earn value from draft capital."
+        f"Production is weighted points divided by the benchmark and by (weighted games + {DRAFT_GAMES}). "
+        f"Draft credit adds 64 / (63 + overall pick) times {DRAFT_GAMES} / ({DRAFT_GAMES} + all nonzero games "
+        "in the loaded seasons). Older games reduce draft credit even after their scores stop predicting "
+        "production. Undrafted or unmatched players get no draft credit."
     )
     st.write(
         f"Age effects come from players with at least {MIN_SEASON_GAMES} games in consecutive seasons. "
@@ -187,7 +191,7 @@ def show_model(trends, aging, team_count):
         "Age matters more when good players are hard to replace and production carries over. "
         f"Each of the next {AGE_HORIZON} seasons counts by (1 − free-agent depth) × persistence, "
         "compounded per year. Persistence is "
-        "how much of one season's production carries into the next. Age factor is the weighted "
+        "the share of each year's deviation from average carried forward, limited to 0–100%. Age factor is the weighted "
         "average of projected production relative to now. A factor of 1.000 means no adjustment. "
         "Unknown ages and team defenses have no age adjustment."
     )

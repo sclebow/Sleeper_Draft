@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from dynasty import DraftProfile, Trend, draft_profiles, dynasty_rankings, fit_retention, position_development
+from dynasty import DraftProfile, Trend, age_factor, draft_profiles, dynasty_rankings, fit_retention, position_development
 from dynasty_data import HISTORY_YEARS, get_draft_profiles, past_history
 
 
@@ -50,6 +50,36 @@ class DynastyTests(unittest.TestCase):
         self.assertEqual(rankings.iloc[0]["Weighted Pts/G"], 10)
         self.assertEqual(rankings.iloc[0]["Dynasty value"], 62.5)
 
+    def test_empty_current_season_and_aging_out_do_not_reset_veterans_to_rookies(self):
+        players = {pid: {"name": pid, "team": "LV", "positions": ["QB"]} for pid in ("starter", "backup")}
+        profiles = {"backup": DraftProfile(1, 34, 2014)}
+        rosters = [{"roster_id": 1, "players": list(players)}]
+        past = [[{"starter": 20, "backup": 2}] * 12, [{"starter": 18, "backup": 3}] * 12]
+        before, trends, _ = dynasty_rankings(players, rosters, ["QB"], profiles, [], *past)
+        self.assertEqual(trends["QB"].years, 0)
+        self.assertEqual(before.set_index("Player").loc["starter", "GP"], 12)
+        after, *_ = dynasty_rankings(players, rosters, ["QB"], profiles, [{"starter": 20}] * 5, *past)
+        self.assertEqual(after["Player"].tolist(), ["starter", "backup"])
+        self.assertEqual(after["Dynasty value"].tolist(), [62.5, 11.11])
+
+    def test_benchmark_and_waivers_use_dedicated_slots_and_include_benchmark_ties(self):
+        players = {pid: {"name": pid, "team": "LV", "positions": ["WR"]} for pid in ("one", "two", "free")}
+        rosters = [{"roster_id": 1, "players": ["one", "two"]}]
+        for week in ({"one": 20, "two": 5, "free": 10}, {"free": 10, "two": 5, "one": 20}):
+            table, _, model = dynasty_rankings(
+                players, rosters, ["WR", "WR", "FLEX"], {}, [week, {"two": 5}]
+            )
+            # The last starter and a waiver player tied on points, but not games.
+            self.assertEqual(table["Pos benchmark"].tolist(), [10, 10, 10])
+            self.assertEqual(model["WR"]["replacement"], 0.25)
+
+    def test_age_changes_regress_toward_the_fitted_mean(self):
+        curve = {"base": 0.1, "slope": 0, "ages": (22, 33), "persistence": 0.5}
+        # Yearly levels follow 1, 1.1, 1.15, 1.175 ... rather than growing by 0.1 forever.
+        weights = [0.5**year for year in range(11)]
+        expected = sum(w * (1.2 - 0.2 * w) for w in weights) / sum(weights)
+        self.assertAlmostEqual(age_factor(curve, 0.5, 23), expected)
+
     def test_development_starts_at_draft_and_excludes_incomplete_cohorts(self):
         players = {
             pid: {"positions": [pos], "team": "", "active": False}
@@ -73,6 +103,8 @@ class DynastyTests(unittest.TestCase):
         self.assertEqual(row["No breakout"], 1)
         self.assertEqual(row["Median breakout year"], 2)
         self.assertEqual(row["Year 2+ among breakouts"], 0.5)
+        history[2023] = [{"other": 5}]
+        self.assertTrue(position_development(players, ["WR"], 1, profiles, history).empty)
         history[2023] = []
         self.assertTrue(position_development(players, ["WR"], 1, profiles, history).empty)
 
@@ -338,7 +370,7 @@ class DynastyTests(unittest.TestCase):
         older, previous = [{"qb": 20}], [{"qb": 5}, {"qb": 10}]
         before = fit_retention([older, previous, []], {"qb": ["QB"]})
         after = fit_retention([older, previous, [{"qb": -10}, {"qb": 0}, {"qb": -10}]], {"qb": ["QB"]})
-        self.assertEqual(before["QB"], Trend(1, 0.5, 1, 0))
+        self.assertEqual(before["QB"], Trend(1, 0.5, 1, 0, latest_lag=1))
         self.assertEqual(after["QB"], Trend(0, 0, 2, 2.5))
 
     def test_live_results_refit_only_after_each_game_is_final(self):
