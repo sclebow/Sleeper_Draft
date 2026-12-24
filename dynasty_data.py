@@ -3,7 +3,7 @@
 import requests
 import streamlit as st
 
-from dynasty import draft_profiles
+from dynasty import draft_profiles, dynasty_rankings
 from season_analysis import FINISHED, completed_weeks
 from season_data import get_recent_matchup_points, get_schedule, get_week_points
 from top_scorers import TIMEOUT
@@ -72,3 +72,29 @@ def historical_seasons(season, scoring):
             # Keep the calendar gap so comparisons and age estimates do not shift.
             history[year] = []
     return history
+
+
+def load_dynasty_rankings(league, rosters, players):
+    """Value the entire league before either dynasty page filters players."""
+    season = int(league["season"])
+    scoring = league["scoring_settings"]
+    try:
+        profiles = get_draft_profiles()
+    except (requests.RequestException, ValueError) as error:
+        st.warning(f"NFL draft data unavailable. No draft credit included: {error}")
+        profiles = {}
+    with st.spinner("Comparing player production and NFL draft capital..."):
+        try:
+            current = scoring_history(str(season), scoring, live=True)
+        except (requests.RequestException, ValueError) as error:
+            st.warning(f"Excluding {season} because scoring history is incomplete: {error}")
+            current = []
+        history = historical_seasons(season, scoring)
+        if not current and not any(history.values()) and not profiles:
+            raise ValueError("No scoring or draft history available.")
+        result = dynasty_rankings(players, rosters, league["roster_positions"], profiles, current, *history.values())
+    st.caption(
+        f"{season}: {len(current)} weeks with results · {sum(bool(year) for year in history.values())} "
+        "prior seasons available · Checks for final scores every minute."
+    )
+    return result

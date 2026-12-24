@@ -402,6 +402,59 @@ class DynastyTests(unittest.TestCase):
             self.assertEqual(app.dataframe[2].value.iloc[0]["Prior years"], 0)
             self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "Weighted Pts/G"], 1)
 
+    def test_dynasty_adds_match_overall_values_and_eligibility_before_week_one(self):
+        league = {
+            "season": "2026", "scoring_settings": {"rec": 1},
+            "roster_positions": ["WR", "WR", "FLEX", "SUPER_FLEX", "LB", "IDP_FLEX", "K", "BN"],
+        }
+        rosters = [
+            {"roster_id": 1, "players": ["owned"], "reserve": ["ir"]},
+            {"roster_id": 2, "starters": ["starting"], "taxi": ["taxi"]},
+        ]
+        players = {
+            pid: {"name": pid, "positions": ["WR"], "team": "LV"}
+            for pid in ("owned", "ir", "starting", "taxi", "rookie", "veteran", "unsigned", "unrated")
+        }
+        players["unsigned"]["team"] = ""
+        players["rookie"]["injury"] = "Out"
+        players["edge"] = {"name": "edge", "positions": ["DL", "LB"], "team": "TEN"}
+        players["qb"] = {"name": "qb", "positions": ["QB"], "team": "NYJ"}
+        profiles = {
+            pid: DraftProfile(pick, 22, 2026)
+            for pick, pid in enumerate(("owned", "ir", "starting", "taxi", "unsigned", "rookie", "qb", "edge"), 1)
+        }
+        past = {2025: [{"owned": 20, "veteran": 10}] * 8}
+        with (
+            patch("season_data.get_league", return_value=(league, rosters, [])),
+            patch("season_data.get_players", return_value=players),
+            patch("dynasty_data.get_draft_profiles", return_value=profiles),
+            patch("dynasty_data.get_schedule", return_value=[{"week": 1, "status": "scheduled"}]),
+            patch("dynasty_data.historical_seasons", return_value=past),
+        ):
+            values = AppTest.from_file("pages/5_Dynasty_Values.py").run().dataframe[0].value.set_index("Player")
+            app = AppTest.from_file("pages/7_Dynasty_Free_Agent_Adds.py").run()
+            self.assertFalse(app.exception)
+            self.assertEqual([item.value for item in app.subheader], [
+                "WR", "Flex (RB/WR/TE)", "Superflex (QB/RB/WR/TE)", "LB", "IDP Flex (DL/LB/DB)", "K",
+            ])
+            self.assertIn("No free agents", app.info[0].value)
+            self.assertEqual([table.value["Player"].tolist() for table in app.dataframe], [
+                ["rookie", "veteran"], ["rookie", "veteran"], ["qb", "rookie", "veteran"], ["edge"], ["edge"],
+            ])
+            wr = app.dataframe[0].value.set_index("Player")
+            self.assertEqual(wr.loc["rookie", "Injury"], "Out")
+            for pid in wr.index:
+                self.assertEqual(wr.loc[pid, "Overall rank"], values.loc[pid, "Rank"])
+                for column in ("Tier", "Dynasty value"):
+                    self.assertEqual(wr.loc[pid, column], values.loc[pid, column])
+            app.number_input[0].set_value(1).run()
+            self.assertEqual([table.value["Player"].tolist() for table in app.dataframe],
+                             [["rookie"], ["rookie"], ["qb"], ["edge"], ["edge"]])
+            rosters[0]["players"].extend(["rookie", "veteran", "edge", "qb"])
+            app.run()
+            self.assertFalse(app.dataframe)
+            self.assertIn("No free agents", app.info[0].value)
+
     def test_filters_intersect_without_changing_global_ranks(self):
         players = {
             pid: {"name": pid, "positions": ["DL", "LB"], "team": team, "age": 26}

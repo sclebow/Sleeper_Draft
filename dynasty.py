@@ -278,7 +278,7 @@ def weekly_replacements(histories, positions, free_agents, trends):
 
 
 def dynasty_rankings(players, rosters, slots, profiles, *histories):
-    """Rank before display filters. Histories are newest first, with [] for missing years."""
+    """Return overall rankings indexed by Sleeper ID. Histories are newest first, with [] for missing years."""
     if not rosters:
         raise ValueError("No league rosters returned. Cannot determine fantasy ownership.")
     owners = {pid: roster["roster_id"] for roster in rosters for pid in roster_player_ids(roster)}
@@ -344,7 +344,7 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
         persistence = min(max(curve["persistence"], 0), 1)
         future_weights[position] = (1 - replacement.get(position, 0)) * persistence
 
-    rows = []
+    rows = {}
     used_positions = set()
     for pid, real in pool.items():
         used_positions.update(real)
@@ -362,7 +362,7 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
         best = max(values, key=values.get)
         score = round(100 * values[best], 2)
         games = weighted_games[pid, best]
-        rows.append({
+        rows[pid] = {
             "Player": player["name"],
             "Pos": "/".join(real),
             "Best pos": best,
@@ -377,10 +377,10 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
             "GP": appearances[pid, best],
             "Weighted Pts/G": round(points[pid, best] / games, 2) if games else None,
             "Pos benchmark": round(benchmarks[best], 2) if best in benchmarks else None,
-        })
+        }
     if not rows:
         raise ValueError("No players found for this league's roster positions.")
-    rankings = pd.DataFrame(rows).convert_dtypes()
+    rankings = pd.DataFrame.from_dict(rows, orient="index").convert_dtypes()
     rankings = rankings.sort_values(["Dynasty value", "Player"], ascending=[False, True])
     rankings.insert(0, "Rank", rankings["Dynasty value"].rank(method="min", ascending=False).astype(int))
     age_model = {

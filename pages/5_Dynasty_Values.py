@@ -7,9 +7,8 @@ from dynasty import (
     MIN_AGE_SAMPLES,
     MIN_SEASON_GAMES,
     TIER_MINIMUMS,
-    dynasty_rankings,
 )
-from dynasty_data import HISTORY_YEARS, get_draft_profiles, historical_seasons, scoring_history
+from dynasty_data import HISTORY_YEARS, load_dynasty_rankings
 from league_config import DEFAULT_LEAGUE_ID
 from season_data import get_league, get_players, roster_labels
 
@@ -22,39 +21,17 @@ st.title("Dynasty Values")
 def show_rankings():
     try:
         league, rosters, users = get_league(DEFAULT_LEAGUE_ID)
-        season = int(league["season"])
-        try:
-            profiles = get_draft_profiles()
-        except (requests.RequestException, ValueError) as error:
-            st.warning(f"NFL draft data unavailable. No draft credit included: {error}")
-            profiles = {}
-        scoring = league["scoring_settings"]
-        with st.spinner("Comparing player production and NFL draft capital..."):
-            try:
-                current = scoring_history(str(season), scoring, live=True)
-            except (requests.RequestException, ValueError) as error:
-                st.warning(f"Excluding {season} because scoring history is incomplete: {error}")
-                current = []
-            history = historical_seasons(season, scoring)
-        if not current and not any(history.values()) and not profiles:
-            raise ValueError("No scoring or draft history available.")
-        rankings, trends, aging = dynasty_rankings(
-            get_players(), rosters, league["roster_positions"], profiles, current, *history.values()
-        )
+        rankings, trends, aging = load_dynasty_rankings(league, rosters, get_players())
     except (requests.RequestException, ValueError) as error:
         st.error(f"Could not load dynasty values: {error}")
         return
 
-    st.caption(
-        f"{season}: {len(current)} weeks with results · {sum(bool(year) for year in history.values())} "
-        "prior seasons available · Checks for final scores every minute. Only league-eligible players "
-        "on NFL teams are shown. Filters preserve overall ranks and tiers."
-    )
+    st.caption("Only league-eligible players on NFL teams are shown. Filters preserve overall ranks and tiers.")
     show_table(rankings, roster_labels(rosters, users))
     with st.expander("Which positions are easiest to replace?"):
         show_waivers(aging, len(rosters))
     with st.expander("How dynasty value is estimated"):
-        show_model(season, trends, aging)
+        show_model(int(league["season"]), trends, aging)
 
 
 def show_table(rankings, labels):
