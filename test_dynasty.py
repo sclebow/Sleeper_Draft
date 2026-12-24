@@ -98,6 +98,38 @@ class DynastyTests(unittest.TestCase):
         self.assertAlmostEqual(aging["RB"]["persistence"], 0)
         self.assertTrue((rankings["Age factor"] == 1).all())
 
+    def test_waiver_depth_reduces_age_impact_as_more_good_players_become_available(self):
+        players, previous, current = {}, {}, {}
+        for i in range(24):
+            pid, age = f"rb{i}", 22 + i % 11
+            players[pid] = {"name": pid, "positions": ["RB"], "team": "LV", "age": age}
+            previous[pid] = 10 + i % 5
+            current[pid] = previous[pid] + 0.5 * (27 - age)
+
+        # Hold production fixed and release the leading scorer, then progressively weaker options.
+        ranked = sorted(players, key=current.get, reverse=True)
+        rosters = [{"roster_id": i} for i in range(12)]
+        levels, factors = [], []
+        for available in (0, 1, 6, 12):
+            rosters[0]["players"] = ranked[available:]
+            rankings, _, aging = dynasty_rankings(
+                players, rosters, ["RB"], {}, [current] * 4, [previous] * 4, []
+            )
+            levels.append(aging["RB"]["replacement"])
+            factors.append(rankings.set_index("Player").loc["rb10", "Age factor"])
+
+        self.assertEqual(levels, [0, 1 / 12, 0.5, 1])
+        self.assertLess(factors[0], factors[1])
+        self.assertLess(factors[1], factors[2])
+        self.assertLess(factors[2], factors[3])
+        self.assertEqual(factors[3], 1)
+
+        # The same number of lower-scoring replacements should leave age more relevant.
+        rosters[0]["players"] = ranked[:12]
+        rankings, _, aging = dynasty_rankings(players, rosters, ["RB"], {}, [current] * 4, [previous] * 4, [])
+        self.assertLess(aging["RB"]["replacement"], levels[-1])
+        self.assertLess(rankings.set_index("Player").loc["rb10", "Age factor"], factors[-1])
+
     def test_tiers_use_displayed_values_and_keep_tied_players_together(self):
         players = {
             pid: {"name": pid, "positions": ["QB"], "team": "TEN"}

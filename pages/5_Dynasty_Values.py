@@ -202,8 +202,10 @@ def show_model(season, trends, aging, team_count):
     st.write(
         "Age matters more when good players are hard to replace and production carries over. "
         f"Each of the next {AGE_HORIZON} seasons counts by (1 − free-agent level) × persistence, "
-        "compounded per year. Free-agent level is the weighted points per game of the top "
-        f"{team_count} free agents with an NFL team, relative to the position benchmark. Persistence is "
+        "compounded per year. We compare the best free agent with the position leader, the second "
+        "best with the runner-up, and so on, using weighted total points. Free-agent level averages "
+        f"those ratios across {team_count} teams. Only free agents on NFL teams count, and missing "
+        "replacements count as zero. Persistence is "
         "how much of one season's production carries into the next. Age factor is the weighted "
         "average of projected production relative to now. A factor of 1.000 means no adjustment. "
         "Unknown ages and team defenses have no age adjustment."

@@ -192,10 +192,18 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous, older
             by_position[position].append((pid, position))
 
     # Select the reference players by total production, not one-game PPG outliers.
-    benchmarks = {}
+    benchmarks, replacement = {}, {}
+    team_count = len(rosters)
     for position, ids in by_position.items():
-        leaders = sorted(ids, key=points.get, reverse=True)[:len(rosters)]
+        ranked = sorted(ids, key=points.get, reverse=True)
+        leaders = ranked[:team_count]
         benchmarks[position] = sum(points[p] for p in leaders) / sum(weighted_games[p] for p in leaders)
+
+        # Compare like ranks. Missing replacements contribute zero, not a smaller denominator.
+        free = [key for key in ranked if key[0] not in owners and players[key[0]]["team"]]
+        replacement[position] = sum(
+            points[agent] / points[leader] for agent, leader in zip(free, leaders)
+        ) / team_count
 
     ages = {}
     for pid in positions:
@@ -205,12 +213,7 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous, older
     curves, counts = fit_aging((current, previous, older), positions, ages, benchmarks)
 
     # Age matters less where free agents score like starters or production doesn't persist.
-    replacement, future_weights = {}, {}
-    for position, ids in by_position.items():
-        free = [key for key in ids if key[0] not in owners and players[key[0]]["team"]]
-        top = sorted(free, key=points.get, reverse=True)[:len(rosters)]
-        level = sum(points[k] for k in top) / sum(weighted_games[k] for k in top) if top else 0
-        replacement[position] = min(1, level / benchmarks[position])
+    future_weights = {}
     for position, curve in curves.items():
         persistence = min(max(curve["persistence"], 0), 1)
         future_weights[position] = (1 - replacement.get(position, 0)) * persistence
