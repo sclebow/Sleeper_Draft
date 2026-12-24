@@ -11,6 +11,7 @@ from top_scorers import (
     fetch_matchups,
     fetch_nfl_state,
     fetch_players,
+    fetch_week_stats,
     week_points,
 )
 
@@ -33,7 +34,7 @@ def get_matchups(league_id, week):
     return fetch_matchups(league_id, week)
 
 
-def select_roster(rosters, users, optional=False):
+def roster_labels(rosters, users):
     owners = {user["user_id"]: user for user in users}
     labels = {}
     for roster in rosters:
@@ -41,6 +42,11 @@ def select_roster(rosters, users, optional=False):
         team = (owner.get("metadata") or {}).get("team_name")
         name = owner.get("display_name") or f"Roster {roster['roster_id']}"
         labels[roster["roster_id"]] = f"{team} ({name})" if team else name
+    return labels
+
+
+def select_roster(rosters, users, optional=False):
+    labels = roster_labels(rosters, users)
     selected = st.selectbox(
         "Fantasy team",
         options=list(labels),
@@ -54,6 +60,11 @@ def select_roster(rosters, users, optional=False):
 @st.cache_data(ttl=86400)  # Sleeper requests at most one player directory download per day.
 def get_players():
     return fetch_players()
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def get_week_points(season, week, scoring_settings):
+    return week_points(fetch_week_stats(season, week), scoring_settings)
 
 
 @st.cache_data(ttl=60)  # Kickoffs change which players can still be moved.

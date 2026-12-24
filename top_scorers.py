@@ -53,6 +53,7 @@ def fetch_players():
             "name": name or player_id,
             "positions": [position for position in positions if position],
             "team": player.get("team") or "",
+            "age": player.get("age"),
             "status": player.get("status"),
             "injury": player.get("injury_status"),
             "active": player.get("active"),
@@ -125,13 +126,20 @@ def week_points(stats, scoring_settings):
     return points
 
 
+def roster_player_ids(roster):
+    return {
+        pid for group in ("players", "starters", "reserve", "taxi")
+        for pid in roster.get(group) or [] if pid and pid != "0"
+    }
+
+
 def player_owners(rosters, users):
     """{player_id: owner display name} for every player on a league roster."""
     names = {user["user_id"]: user["display_name"] for user in users}
     return {
         player_id: names.get(roster.get("owner_id"), f"Roster {roster['roster_id']}")
         for roster in rosters
-        for player_id in roster.get("players") or []
+        for player_id in roster_player_ids(roster)
     }
 
 

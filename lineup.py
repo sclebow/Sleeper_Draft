@@ -6,7 +6,7 @@ from statistics import mean
 from scipy.optimize import linear_sum_assignment
 
 from season_analysis import best_lookbacks, depth_totals, points_allowed, prediction_windows, starter_limits
-from top_scorers import eligible_positions, lineup_slots, slot_label
+from top_scorers import eligible_positions, lineup_slots, roster_player_ids, slot_label
 
 LOCKED_STATUSES = {"in_progress", "complete"}
 UNAVAILABLE = {"Inactive", "Injured Reserve", "Suspended", "Sus", "Out", "IR", "PUP", "Doubtful", "NFI"}
@@ -214,11 +214,7 @@ def suggest_free_agents(rosters, players, roster_positions, schedule, week, matc
     """Rank unrostered players once, then list them under every eligible league slot."""
     if not rosters:
         raise ValueError("Sleeper returned no league rosters. Cannot verify free agents.")
-    owned = {
-        pid for roster in rosters
-        for group in ("players", "starters", "reserve", "taxi")
-        for pid in roster.get(group) or []
-    }
+    owned = {pid for roster in rosters for pid in roster_player_ids(roster)}
     games = week_games(schedule, week)
     candidates = available_players(players.keys() - owned, players, games)
     limits = starter_limits(roster_positions, len(rosters))

@@ -11,25 +11,18 @@ from season_analysis import (
     prediction_windows,
     starter_limits,
 )
-from season_data import CACHE_TTL, get_league, get_nfl_state, get_players, get_schedule
+from season_data import get_league, get_nfl_state, get_players, get_schedule, get_week_points
 from top_scorers import (
     current_nfl_week,
-    fetch_week_stats,
     player_owners,
     slot_label,
     starting_slots,
-    week_points,
 )
 
 st.set_page_config(
     page_title="Top Scorers",
     layout="wide",
 )
-
-
-@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
-def get_week_points(season, week, scoring_settings):
-    return week_points(fetch_week_stats(season, week), scoring_settings)
 
 
 def show_prediction_windows(season, scoring_settings, slots, limits):
