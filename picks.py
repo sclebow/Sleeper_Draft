@@ -34,6 +34,9 @@ class Draft:
     originals: dict
     rookie: bool
     complete: bool
+    managers: dict | None = None
+    started: int | None = None
+    last_pick: int | None = None
 
     def pick(self, row):
         # The drafting roster can differ from the roster whose slot was traded.
@@ -152,13 +155,17 @@ class Capital:
 
     def lineup(self, slots, positions, values, assets, year):
         """Replay past picks in eligible slots; only count a pick if it cracks the lineup."""
+        return sum(
+            weight * lineup_value(slots, players, scores, players)
+            for weight, players, scores in self.scenarios(positions, values, assets, year)
+        )
+
+    def scenarios(self, positions, values, assets, year):
+        """Yield the same weighted rookie outcomes for team needs and lineup totals."""
         picks = (self.picks[key] for key in assets if key in self.picks)
         counts = Counter((p.round, year - p.year) for p in picks if (p.round, year - p.year) in self.samples)
         players = {pid: positions[pid] for pid in assets if pid in values and pid in positions}
         scores = {pid: values[pid] for pid in players}
-        if not counts:
-            return lineup_value(slots, players, scores, players)
-
         # Keep the same outcomes for unchanged picks on both sides of a trade.
         # Rotate within a round so multiple picks don't replay the same selection.
         draws = []
@@ -172,11 +179,9 @@ class Capital:
 
         # Unequal cohort sizes: split at each sample boundary so every outcome
         # gets exactly 1 / cohort size of the weight, even in a small league.
-        total = 0
         for low, high in pairwise(sorted(breaks)):
             midpoint = (low + high) / 2
             for index, (pool, shift) in enumerate(draws):
                 sample = pool[(int(midpoint * len(pool)) + shift) % len(pool)]
                 players[f"rookie:{index}"], scores[f"rookie:{index}"] = sample
-            total += (high - low) * lineup_value(slots, players, scores, players)
-        return total
+            yield high - low, players, scores

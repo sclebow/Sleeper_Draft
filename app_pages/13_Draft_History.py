@@ -1,6 +1,7 @@
 import requests
 import streamlit as st
 
+from drafting import draft_trends
 from dynasty_data import load_insights
 from league_config import DEFAULT_LEAGUE_ID
 from league_history import league_seasons, load_drafts
@@ -31,7 +32,8 @@ def show_drafts():
         return f"{draft.year} · {len(draft.selections)} picks · {draft.draft_id}"
 
     draft = drafts[st.selectbox("Completed draft", range(len(drafts)), format_func=label)]
-    teams, picks = draft_report(draft, outlook)
+    reports = {d.draft_id: draft_report(d, outlook) for d in drafts}
+    teams, picks = reports[draft.draft_id]
     st.subheader("Return by drafting team")
     st.dataframe(teams.drop(columns="Roster"), hide_index=True)
     st.caption("vs round avg compares each pick with the mean total return in its own round, then sums the differences.")
@@ -42,6 +44,30 @@ def show_drafts():
         picks = picks[picks["Roster"] == team]
     st.dataframe(picks.drop(columns="Roster"), hide_index=True)
     st.caption(RETURN_NOTE)
+
+    st.header("Drafting trends across all completed drafts")
+    skill, seasons, league_trends, strategies = draft_trends([(d, reports[d.draft_id][1]) for d in drafts])
+    st.subheader("Drafting skill by team")
+    st.dataframe(skill, hide_index=True)
+    st.caption(
+        "Edge is the average per-pick difference from other teams in the same draft and round. "
+        "Realized edge uses production so far. Return edge includes potential. Above peers is the "
+        "percentage of comparable picks with positive return edge. Change compares the latest and "
+        "earliest comparable seasons. Picks without peers are excluded, not counted as losses."
+    )
+    st.subheader("Season-by-season results")
+    st.dataframe(seasons, hide_index=True)
+    st.caption("Managers are linked by Sleeper ID across team renames, using roster ID when no owner is recorded. "
+               "Small samples and younger draft classes are less conclusive.")
+    st.subheader("League drafting patterns")
+    st.dataframe(league_trends, hide_index=True)
+    st.subheader("What each team tends to target")
+    st.dataframe(strategies, hide_index=True)
+    st.caption(
+        "Position counts show selections, not roster slots. A lean is the largest excess share versus "
+        "other teams drafting in the same rounds, in percentage points (pp). Age compares known ages "
+        "at selection in those rounds. These patterns suggest preferences, not intent."
+    )
 
 
 show_drafts()

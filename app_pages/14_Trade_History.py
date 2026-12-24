@@ -4,7 +4,8 @@ import streamlit as st
 
 from dynasty_data import load_insights
 from league_config import DEFAULT_LEAGUE_ID
-from league_history import league_seasons, load_drafts, load_trades
+from league_history import completed_transactions, league_seasons, load_drafts
+from needs import historical_needs
 from picks import Capital, inventory
 from returns import RETURN_NOTE, pick_results, trade_date, trade_report
 from season_data import get_league, get_players, get_schedule, roster_labels
@@ -25,14 +26,14 @@ def show_trades():
         labels = roster_labels(teams, managers)
         team = st.selectbox("Team", list(labels), index=None, format_func=labels.get, placeholder="All teams")
         with st.spinner("Loading completed trades..."):
-            trades = load_trades(past["league_id"])
+            transactions = completed_transactions(past["league_id"])
+            trades = [row for row in transactions if row["type"] == "trade"]
             if not trades:
                 st.info("No completed trades for this season.")
                 return
             _, outlook = load_insights(league, rosters, get_players())
-            drafts, capital = [], None
+            drafts, capital = load_drafts(seasons), None
             if any(trade.get("draft_picks") for trade in trades):
-                drafts = load_drafts(seasons)
                 rounds = (league.get("settings") or {}).get("draft_rounds")
                 if rounds:
                     owners = inventory(league, rosters, drafts, [], outlook.targets)
@@ -60,7 +61,7 @@ def show_trades():
             continue
         date = trade_date(trade) or f"Week {trade['leg']}"
         number = len(details) + 1
-        details[number] = (date, assets)
+        details[number] = (date, assets, trade)
         rows.extend({"Trade": number, "Date": date, **side} for side in sides)
     if not rows:
         st.info("No trades for this team in the selected season.")
@@ -76,6 +77,22 @@ def show_trades():
     number = st.selectbox("Trade breakdown", list(details), format_func=lambda n: f"Trade {n} · {details[n][0]}")
     st.dataframe(pd.DataFrame(details[number][1]).drop(columns=["Sender", "Receiver"]).round(2), hide_index=True)
     st.caption(RETURN_NOTE)
+    st.subheader("Needs when the trade happened")
+    try:
+        fit, source = historical_needs(past, teams, transactions, details[number][2], drafts, schedule, outlook)
+        if not fit.empty:
+            fit.insert(0, "Team", fit.pop("Roster").map(labels))
+            st.dataframe(fit, hide_index=True)
+            st.caption(
+                f"Scoring sample: {source}. Season rosters are rewound through trades, adds and drops. "
+                "Gaps compare optimized lineups with the pre-trade league average using production "
+                "relative to each position's starters, under current scoring. Positive relief closes a gap. "
+                "Only immediate player fit is counted, not future picks, later performance or today's waiver depth."
+            )
+        else:
+            st.info("No comparable starters with pre-trade scores.")
+    except ValueError as error:
+        st.info(f"Pre-trade needs unavailable: {error}")
     if capital and capital.evidence:
         with st.expander("How unspent picks are valued"):
             st.write(capital.source)

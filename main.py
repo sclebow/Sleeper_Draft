@@ -21,6 +21,7 @@ st.navigation({
     "Dynasty Insights": [
         page("app_pages/8_Team_Power_Rankings.py", "Team Power Rankings", "Team_Power_Rankings"),
         page("app_pages/9_Contention_Windows.py", "Contention Windows", "Contention_Windows"),
+        page("app_pages/15_Team_Needs.py", "Team Needs", "Team_Needs"),
         page("app_pages/10_Trade_Evaluator.py", "Trade Evaluator", "Trade_Evaluator"),
         page("app_pages/11_Buy_Low_Sell_High.py", "Buy Low, Sell High", "Buy_Low_Sell_High"),
         page("app_pages/12_Career_Longevity.py", "Career Longevity", "Career_Longevity"),

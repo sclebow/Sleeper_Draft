@@ -75,6 +75,7 @@ def draft_report(draft, outlook):
             "Overall": row["pick_no"], "Round": row["round"], "Roster": roster,
             "Team": draft.labels.get(roster, f"Roster {roster}"),
             "Position": meta.get("position") or "/".join(outlook.positions.get(pid, ())),
+            "Draft age": outlook.age_at(pid, draft.year),
             **player_return(outlook, pid, draft.year, name=name),
         })
     picks = pd.DataFrame(rows).sort_values("Overall")

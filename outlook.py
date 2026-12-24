@@ -438,18 +438,18 @@ def contention(rosters, slots, outlook, capital=None):
     return pd.DataFrame(rows.values()), years, players
 
 
-def evaluate_trade(rosters, slots, rankings, outlook, first, second, gives, gets, capital=None):
+def evaluate_trade(rosters, slots, rankings, outlook, first, second, gives, gets, capital=None, needs=None):
     """Best-lineup value for both teams before and after, now and in each projected season."""
-    owned = portfolios(rosters, capital)
+    owned = needs.owned if needs else portfolios(rosters, capital)
     gives, gets = set(gives), set(gets)
     if first == second or not gives <= owned[first] or not gets <= owned[second]:
         raise ValueError("Choose two different teams and only assets they currently own.")
     before = {first: owned[first], second: owned[second]}
     after = {first: (owned[first] - gives) | gets, second: (owned[second] - gets) | gives}
-    projections = player_forecasts(before, outlook, capital)
-    years = forecast_years(before, projections, capital)
+    projections = needs.projections if needs else player_forecasts(before, outlook, capital)
+    periods = needs.values if needs else [None, *forecast_years(before, projections, capital)]
     rows = []
-    for year in [None, *years]:
+    for year in periods:
         values = season_values(projections, year) if year else rankings["Dynasty value"].astype(float).to_dict()
         positions = outlook.positions if year else ranking_positions(rankings)
 
@@ -459,10 +459,18 @@ def evaluate_trade(rosters, slots, rankings, outlook, first, second, gives, gets
             return lineup_value(slots, positions, values, assets)
 
         for team in (first, second):
-            was, now = round(value(before[team]), 2), round(value(after[team]), 2)
+            extra = {}
+            if needs:
+                updated = needs.lineup(after[team], year)
+                was = round(sum(needs.before[year][team].values()), 2)
+                now = round(sum(updated.values()), 2)
+                relief = sum(row["Weighted relief"] for row in needs.period_changes(team, updated, year))
+                extra["Gap relief"] = round(relief, 2)
+            else:
+                was, now = round(value(before[team]), 2), round(value(after[team]), 2)
             rows.append({
                 "Roster": team, "Season": str(year) if year else "Now", "Before": was,
-                "After": now, "Change": round(now - was, 2),
+                "After": now, "Change": round(now - was, 2), **extra,
             })
     return pd.DataFrame(rows), projections
 

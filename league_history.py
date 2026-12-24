@@ -59,7 +59,9 @@ def load_drafts(seasons):
             annual = 0 < int(rounds) <= int((league.get("settings") or {}).get("draft_rounds") or 0)
             pool = str(settings.get("player_type", 0))
             rookie = info.get("type") != "auction" and (pool == "1" or (pool == "0" and annual))
-            drafts[draft_id] = Draft(year, draft_id, labels, picks, originals, rookie, complete)
+            managers = {rid: user for user, rid in by_user.items()}
+            drafts[draft_id] = Draft(year, draft_id, labels, picks, originals, rookie, complete,
+                                     managers, info.get("start_time"), info.get("last_picked"))
     return sorted(drafts.values(), key=lambda draft: draft.year, reverse=True)
 
 
@@ -85,10 +87,15 @@ def load_capital(league, rosters, users, outlook):
     return capital
 
 
-def load_trades(league_id):
-    trades = {}
+def completed_transactions(league_id):
+    transactions = {}
     for week in range(1, LAST_REGULAR_SEASON_WEEK + 1):
         for row in records(f"league/{league_id}/transactions/{week}"):
-            if row.get("type") == "trade" and row.get("status") == "complete":
-                trades[row["transaction_id"]] = {**row, "leg": row.get("leg", week)}
-    return sorted(trades.values(), key=lambda row: row.get("status_updated") or row.get("created") or 0, reverse=True)
+            if row.get("status") == "complete":
+                transactions.setdefault(row["transaction_id"], {**row, "leg": row.get("leg", week)})
+    return sorted(transactions.values(), key=lambda row: row.get("status_updated") or row.get("created") or 0,
+                  reverse=True)
+
+
+def load_trades(league_id):
+    return [row for row in completed_transactions(league_id) if row["type"] == "trade"]
