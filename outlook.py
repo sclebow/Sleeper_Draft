@@ -110,7 +110,7 @@ def select_model(rows, aged=True):
     return fit_model([row[1:] for row in (usable if degree else rows)], degree, leads)
 
 
-def season_shares(weeks, positions, counts):
+def season_shares(weeks, positions, counts, benchmarks=None):
     """Season totals, and points per scoring game, relative to the average of each position's starter
     range by season total, including ties."""
     totals = season_games(weeks)
@@ -124,6 +124,8 @@ def season_shares(weeks, positions, counts):
         cutoff = ranked[:limit][-1]
         peers = [score for score in ranked if score >= cutoff]
         average = sum(peers) / len(peers)
+        if benchmarks is not None:
+            benchmarks[pos] = average
         shares[pos] = {pid: score / average for pid, score in scores.items()}
         starters[pos] = {pid for pid, score in scores.items() if score >= cutoff}
         pace = sum(totals[pid][0] / totals[pid][1] for pid in starters[pos]) / len(starters[pos])
@@ -150,6 +152,7 @@ class Outlook:
         self.names = {pid: players[pid]["name"] for pid in self.positions}
         counts = starter_counts(slots, team_count, {pos for group in self.positions.values() for pos in group})
         self.counts = counts
+        self.data = data
         self.season, self.keep, self.remaining, self.profiles = data.season, keep, data.remaining, data.profiles
         self.ages = {}
         for pid in self.positions:
@@ -162,11 +165,14 @@ class Outlook:
         if finished:
             seasons[data.season] = data.current
         self.games, self.shares, self.rates, self.starters = {}, {}, {}, {}
+        self.benchmarks = defaultdict(dict)
         for year, weeks in seasons.items():
             self.games[year], self.shares[year], self.rates[year], self.starters[year] = season_shares(
-                weeks, self.positions, counts
+                weeks, self.positions, counts, self.benchmarks[year]
             )
-        self.live = season_shares(data.current, self.positions, counts) if data.current and not finished else None
+        self.live = None
+        if data.current and not finished:
+            self.live = season_shares(data.current, self.positions, counts, self.benchmarks[data.season])
         first = data.season + 1 if data.current else data.season
         self.targets = list(range(first, first + YEARS_AHEAD))
 
@@ -179,6 +185,18 @@ class Outlook:
 
     def age_at(self, pid, year):
         return self.ages[pid] - (self.season - year) if pid in self.ages else None
+
+    def production(self, pid, year, points=None):
+        """Realized starter-relative value, in the same units as projected lineup value."""
+        values = []
+        for pos in self.positions.get(pid, ()):
+            if pos in self.benchmarks[year]:
+                if points is None:
+                    share = self.shares[year][pos].get(pid, 0)
+                else:
+                    share = points / self.benchmarks[year][pos]
+                values.append(100 * max(0, share) * self.keep.get(pos, 1))
+        return max(values, default=None)
 
     def produced(self, pid, year):
         return self.games[year].get(pid, 0) >= MIN_SEASON_GAMES
@@ -383,42 +401,68 @@ def season_values(projections, year):
     return {pid: projected[year].value for pid, projected in projections.items() if year in projected}
 
 
-def contention(rosters, slots, outlook):
-    """Each team's best projected lineup in each future season, re-optimized from today's roster."""
+def portfolios(rosters, capital):
     owned = {roster["roster_id"]: roster_player_ids(roster) for roster in rosters}
-    projections = {pid: outlook.project(pid) for pid in set().union(*owned.values())}
-    years = [year for year in outlook.targets if any(year in projected for projected in projections.values())]
-    rows = []
-    for roster_id, ids in owned.items():
-        row = {"Roster": roster_id}
-        for year in years:
-            row[str(year)] = round(lineup_value(slots, outlook.positions, season_values(projections, year), ids), 2)
-        rows.append(row)
-    return pd.DataFrame(rows), years, projections
+    if capital:
+        for key, owner in capital.owners.items():
+            owned[owner].add(key)
+    return owned
 
 
-def evaluate_trade(rosters, slots, rankings, outlook, first, second, gives, gets):
+def player_forecasts(owned, outlook, capital):
+    ids = set().union(*owned.values())
+    if capital:
+        ids.difference_update(capital.picks)
+    return {pid: outlook.project(pid) for pid in ids}
+
+
+def forecast_years(owned, projections, capital):
+    years = {year for forecast in projections.values() for year in forecast}
+    if capital:
+        years.update(year for ids in owned.values() for key in ids for year in capital.forecasts.get(key, {}))
+    return sorted(years)
+
+
+def contention(rosters, slots, outlook, capital=None):
+    """Re-optimize each future lineup as the team's rookie classes arrive."""
+    owned = portfolios(rosters, capital)
+    players = player_forecasts(owned, outlook, capital)
+    years = forecast_years(owned, players, capital)
+    rows = {rid: {"Roster": rid} for rid in owned}
+    for year in years:
+        values = season_values(players, year)
+        for rid, assets in owned.items():
+            value = (capital.lineup(slots, outlook.positions, values, assets, year) if capital
+                     else lineup_value(slots, outlook.positions, values, assets))
+            rows[rid][str(year)] = round(value, 2)
+    return pd.DataFrame(rows.values()), years, players
+
+
+def evaluate_trade(rosters, slots, rankings, outlook, first, second, gives, gets, capital=None):
     """Best-lineup value for both teams before and after, now and in each projected season."""
-    owned = {roster["roster_id"]: roster_player_ids(roster) for roster in rosters}
+    owned = portfolios(rosters, capital)
     gives, gets = set(gives), set(gets)
-    if not gives <= owned[first] or not gets <= owned[second]:
-        raise ValueError("Each team can only trade players on its own roster.")
+    if first == second or not gives <= owned[first] or not gets <= owned[second]:
+        raise ValueError("Choose two different teams and only assets they currently own.")
     before = {first: owned[first], second: owned[second]}
     after = {first: (owned[first] - gives) | gets, second: (owned[second] - gets) | gives}
-    projections = {pid: outlook.project(pid) for pid in before[first] | before[second]}
-    periods = [("Now", rankings["Dynasty value"].astype(float).to_dict(), ranking_positions(rankings))]
-    periods += [
-        (str(year), season_values(projections, year), outlook.positions)
-        for year in outlook.targets if any(year in projected for projected in projections.values())
-    ]
+    projections = player_forecasts(before, outlook, capital)
+    years = forecast_years(before, projections, capital)
     rows = []
-    for label, values, positions in periods:
+    for year in [None, *years]:
+        values = season_values(projections, year) if year else rankings["Dynasty value"].astype(float).to_dict()
+        positions = outlook.positions if year else ranking_positions(rankings)
+
+        def value(assets):
+            if year and capital:
+                return capital.lineup(slots, positions, values, assets, year)
+            return lineup_value(slots, positions, values, assets)
+
         for team in (first, second):
-            was = lineup_value(slots, positions, values, before[team])
-            now = lineup_value(slots, positions, values, after[team])
+            was, now = round(value(before[team]), 2), round(value(after[team]), 2)
             rows.append({
-                "Roster": team, "Season": label, "Before": round(was, 2),
-                "After": round(now, 2), "Change": round(now - was, 2),
+                "Roster": team, "Season": str(year) if year else "Now", "Before": was,
+                "After": now, "Change": round(now - was, 2),
             })
     return pd.DataFrame(rows), projections
 

@@ -5,6 +5,7 @@ import streamlit as st
 from dynasty import MIN_SEASON_GAMES
 from dynasty_data import load_insights
 from league_config import DEFAULT_LEAGUE_ID
+from league_history import load_capital
 from outlook import PROJECTION_NOTE, contention
 from season_data import get_league, get_players, roster_labels
 
@@ -12,8 +13,8 @@ from season_data import get_league, get_players, roster_labels
 st.set_page_config(page_title="Contention Windows", layout="wide")
 st.title("Contention Windows")
 st.caption(
-    "When is each roster strongest? Each team's best projected starting lineup for the next "
-    "seasons, assuming no roster moves."
+    "When is each roster strongest? Compare projected starting lineups as today's players age "
+    "and each team's draft picks turn into rookies."
 )
 
 
@@ -26,7 +27,9 @@ def show_windows():
         st.error(f"Could not project contention windows: {error}")
         return
 
-    table, years, _ = contention(rosters, league["roster_positions"], outlook)
+    capital = load_capital(league, rosters, users, outlook)
+    slots = league["roster_positions"]
+    table, years, _ = contention(rosters, slots, outlook, capital)
     if not years:
         st.info("Not enough comparable history to project any future season.")
         return
@@ -42,12 +45,34 @@ def show_windows():
     st.dataframe(table, hide_index=True)
     st.subheader("League rank by season")
     st.dataframe(pd.concat([table[["Team"]], ranks.loc[table.index]], axis=1), hide_index=True)
-    st.line_chart(table.set_index("Team")[seasons].T)
+    if len(years) > 1:
+        st.line_chart(table.set_index("Team")[seasons].T)
     st.caption(
-        "Each season re-picks the best lineup from today's roster, including fantasy IR and taxi "
-        "squads, so it shows how today's roster ages and holds up. It doesn't account for draft "
-        "picks, waiver adds or trades. Players without a projection add nothing."
+        "Includes IR and taxi squads. No future trades or waiver moves are assumed. "
+        "Players without a projection add nothing."
     )
+
+    if capital:
+        st.subheader("How much do draft picks add to each lineup?")
+        baseline, _, _ = contention(rosters, slots, outlook)
+        impact = table[["Team"]].copy()
+        for season in seasons:
+            impact[season] = (table[season] - baseline.get(season, 0)).round(2)
+        st.dataframe(impact, hide_index=True)
+        st.caption(
+            "Difference from keeping only today's players. Each round replays historical outcomes "
+            "at their actual positions, starting in the draft year. Lineups are optimized for each "
+            "replay and averaged. Original picks follow Sleeper transfers; unknown slots use the "
+            "whole round, not an assumed draft order."
+        )
+        with st.expander("Pick ownership and historical returns"):
+            st.write(capital.source)
+            st.dataframe([{
+                "Owner": labels[owner], "Pick (original team)": capital.picks[key].label(labels),
+                **{str(year): round(value, 2) for year, value in capital.forecasts[key].items()},
+            } for key, owner in capital.owners.items()], hide_index=True)
+            st.caption("Individual pick values before lineup competition. Blank years have no projection.")
+            st.dataframe(capital.evidence, hide_index=True)
 
     with st.expander("How projections work"):
         st.write(PROJECTION_NOTE)

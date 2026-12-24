@@ -73,6 +73,13 @@ def fetch_matchups(league_id, week):
     return _get_json(f"league/{league_id}/matchups/{week}")
 
 
+def fetch_records(path):
+    records = _get_json(path)
+    if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):
+        raise ValueError(f"Sleeper did not return a list of records for {path}.")
+    return records
+
+
 def current_nfl_week(league, nfl_state):
     """The current regular-season week for the league's season, else the league's last scored week."""
     if str(nfl_state.get("season")) == str(league["season"]) and nfl_state.get("season_type") == "regular":

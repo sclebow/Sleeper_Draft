@@ -21,6 +21,7 @@ class DynastyData(NamedTuple):
     history: dict  # Prior seasons, newest first, with [] for any that failed to load.
     profiles: dict
     remaining: int | None  # Regular-season weeks not yet finished, if the schedule loaded.
+    current_weeks: tuple = ()
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -33,7 +34,7 @@ def get_draft_profiles():
     return draft_profiles(response.content)
 
 
-def scoring_history(season, scoring, live=False):
+def scoring_history(season, scoring, live=False, week_numbers=None):
     schedule = get_schedule(season)
     weeks = set(completed_weeks(schedule))
     recent = set()
@@ -65,6 +66,8 @@ def scoring_history(season, scoring, live=False):
             if not scores:
                 raise ValueError(f"Missing weekly stats for week {week}.")
         history.append(scores)
+        if week_numbers is not None:
+            week_numbers.append(week)
     return history
 
 
@@ -94,8 +97,9 @@ def load_dynasty_data(league):
         st.warning(f"NFL draft data unavailable. No draft credit included: {error}")
         profiles = {}
     with st.spinner("Loading league history..."):
+        weeks = []
         try:
-            current = scoring_history(str(season), scoring, live=True)
+            current = scoring_history(str(season), scoring, live=True, week_numbers=weeks)
             remaining = len({game["week"] for game in get_schedule(str(season)) if game["status"] not in FINISHED})
         except (requests.RequestException, ValueError) as error:
             st.warning(f"Excluding {season} because scoring history is incomplete: {error}")
@@ -107,7 +111,7 @@ def load_dynasty_data(league):
         f"{season}: {len(current)} weeks with results · {sum(bool(year) for year in history.values())} "
         "prior seasons available · Checks for final scores every minute."
     )
-    return DynastyData(season, current, history, profiles, remaining)
+    return DynastyData(season, current, history, profiles, remaining, tuple(weeks))
 
 
 def load_dynasty_rankings(league, rosters, players, data=None):
