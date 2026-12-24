@@ -32,6 +32,11 @@ class DraftProfile(NamedTuple):
     year: int | None
 
 
+def draft_capital(pick):
+    """Draft credit relative to the first overall pick; undrafted or unmatched players get none."""
+    return 64 / (63 + pick) if pick else 0
+
+
 class Trend(NamedTuple):
     years: int
     rate: float
@@ -351,7 +356,7 @@ def dynasty_rankings(players, rosters, slots, profiles, *histories):
         player = players[pid]
         pick = profiles[pid].pick if pid in profiles else None
         age = ages.get(pid)
-        capital = 64 / (63 + pick) if pick else 0
+        capital = draft_capital(pick)
         factors, values = {}, {}
         for pos in real:
             factors[pos] = 1.0 if pos == "DEF" else age_factor(curves.get(pos), future_weights.get(pos, 0), age)

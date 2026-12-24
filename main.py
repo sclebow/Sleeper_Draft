@@ -1,99 +1,28 @@
-## This is an app that uses the Sleeper Fantasy Football API to create a draft board.
-## It uses Streamlit for the GUI
+## Sleeper league dashboard: sidebar navigation for the draft board, league tools and dynasty insights.
 
-import truststore
-truststore.inject_into_ssl()
-
-import json
 import streamlit as st
-import streamlit.components.v1 as components
-from sleeper_wrapper import League
-import requests
-from urllib.parse import quote_plus
-
-from draft_board import draft_board, latest_mock, project_picks
-from league_config import DEFAULT_LEAGUE_ID
-from mock_draft_scraper import scrape_dynasty_nerds
-
-st.set_page_config(
-    page_title="Sleeper Draft Board",
-    layout="wide",
-)
-
-@st.cache_data(ttl=21600) # Cache league data for 6 hours
-def get_data(league_id):
-    league = League(league_id)
-    return league.get_league(), league.get_users(), league.get_traded_picks(), league.get_rosters()
 
 
-@st.cache_data(ttl=21600)
-def get_mock_draft_data(year):
-    return scrape_dynasty_nerds(year=year)
+def page(path, title, url_path=None, default=False):
+    return st.Page(path, title=title, url_path=url_path, default=default)
 
 
-def show_board(board):
-    board = board.drop(columns="overall_pick").fillna("")
-    copy_text = board.to_csv(sep="\t", header=False, index=False, lineterminator="\n")
-    if "player" in board:
-        board["youtube_highlights"] = board["player"].apply(
-            lambda player: f'<a href="https://www.youtube.com/results?search_query={quote_plus(player + " highlights")}" '
-            'target="_blank">Highlights</a>' if player else ""
-        )
-    st.markdown(board.to_html(escape=False, index=False), unsafe_allow_html=True)
-
-    # Plain-text copy button: tab-separated rows, no headers, no highlights column.
-    components.html(
-        f"""
-        <button id="copy-btn" style="padding:6px 12px;cursor:pointer;">Copy text</button>
-        <script>
-        const text = {json.dumps(copy_text)};
-        const btn = document.getElementById("copy-btn");
-        btn.addEventListener("click", async () => {{
-            try {{
-                await navigator.clipboard.writeText(text);
-            }} catch (e) {{
-                const ta = document.createElement("textarea");
-                ta.value = text;
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand("copy");
-                ta.remove();
-            }}
-            btn.textContent = "Copied!";
-            setTimeout(() => btn.textContent = "Copy text", 1500);
-        }});
-        </script>
-        """,
-        height=45,
-    )
-
-    for current_owner, picks in board.groupby("current_owner", sort=False):
-        st.subheader(current_owner)
-        st.markdown(picks.drop(columns="current_owner").to_html(escape=False, index=False), unsafe_allow_html=True)
-
-
-try:
-    league_data, users, trades, rosters = get_data(DEFAULT_LEAGUE_ID)
-    year = int(league_data["season"]) + 1
-    board = draft_board(league_data["settings"], rosters, users, trades, year)
-except (requests.RequestException, ValueError) as error:
-    st.error(f"Could not project the draft order: {error}")
-    st.stop()
-
-st.subheader(f"{year} Draft Board")
-st.caption(
-    "Projected from win percentage (ties count half), then points for. Non-playoff teams pick "
-    "by lowest max points first, followed by playoff teams in reverse regular-season order."
-)
-try:
-    mocks, picks = get_mock_draft_data(year)
-    mock = latest_mock(mocks, picks)
-    if mock is None:
-        st.info(f"No dated non-premium Superflex mock with picks is available for {year}.")
-    else:
-        board = project_picks(board, picks[picks["mock_id"] == mock["mock_id"]])
-        st.markdown(f"Mock draft used: [{mock['title']}]({mock['url']})")
-except (requests.RequestException, ValueError) as error:
-    st.warning(f"Showing pick ownership without mock projections: {error}")
-
-show_board(board)
+st.navigation({
+    "": [
+        page("app_pages/0_Draft_Board.py", "Draft Board", default=True),
+        page("app_pages/1_Top_Scorers.py", "Top Scorers", "Top_Scorers"),
+        page("app_pages/2_Points_Allowed.py", "Points Allowed", "Points_Allowed"),
+        page("app_pages/3_Suggested_Lineup.py", "Suggested Lineup", "Suggested_Lineup"),
+        page("app_pages/4_Free_Agent_Adds.py", "Free Agent Adds", "Free_Agent_Adds"),
+        page("app_pages/5_Dynasty_Values.py", "Dynasty Values", "Dynasty_Values"),
+        page("app_pages/6_Position_Development.py", "Position Development", "Position_Development"),
+        page("app_pages/7_Dynasty_Free_Agent_Adds.py", "Dynasty Free Agent Adds", "Dynasty_Free_Agent_Adds"),
+    ],
+    "Dynasty Insights": [
+        page("app_pages/8_Team_Power_Rankings.py", "Team Power Rankings", "Team_Power_Rankings"),
+        page("app_pages/9_Contention_Windows.py", "Contention Windows", "Contention_Windows"),
+        page("app_pages/10_Trade_Evaluator.py", "Trade Evaluator", "Trade_Evaluator"),
+        page("app_pages/11_Buy_Low_Sell_High.py", "Buy Low, Sell High", "Buy_Low_Sell_High"),
+        page("app_pages/12_Career_Longevity.py", "Career Longevity", "Career_Longevity"),
+    ],
+}).run()

@@ -1,15 +1,26 @@
 """Shared draft cohorts and completed regular-season history for dynasty analysis."""
 
+from typing import NamedTuple
+
 import requests
 import streamlit as st
 
 from dynasty import draft_profiles, dynasty_rankings
+from outlook import Outlook
 from season_analysis import FINISHED, completed_weeks
 from season_data import get_recent_matchup_points, get_schedule, get_week_points
 from top_scorers import TIMEOUT
 
 
 HISTORY_YEARS = 8
+
+
+class DynastyData(NamedTuple):
+    season: int
+    current: list
+    history: dict  # Prior seasons, newest first, with [] for any that failed to load.
+    profiles: dict
+    remaining: int | None  # Regular-season weeks not yet finished, if the schedule loaded.
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -74,8 +85,7 @@ def historical_seasons(season, scoring):
     return history
 
 
-def load_dynasty_rankings(league, rosters, players):
-    """Value the entire league before either dynasty page filters players."""
+def load_dynasty_data(league):
     season = int(league["season"])
     scoring = league["scoring_settings"]
     try:
@@ -83,18 +93,35 @@ def load_dynasty_rankings(league, rosters, players):
     except (requests.RequestException, ValueError) as error:
         st.warning(f"NFL draft data unavailable. No draft credit included: {error}")
         profiles = {}
-    with st.spinner("Comparing player production and NFL draft capital..."):
+    with st.spinner("Loading league history..."):
         try:
             current = scoring_history(str(season), scoring, live=True)
+            remaining = len({game["week"] for game in get_schedule(str(season)) if game["status"] not in FINISHED})
         except (requests.RequestException, ValueError) as error:
             st.warning(f"Excluding {season} because scoring history is incomplete: {error}")
-            current = []
+            current, remaining = [], None
         history = historical_seasons(season, scoring)
-        if not current and not any(history.values()) and not profiles:
-            raise ValueError("No scoring or draft history available.")
-        result = dynasty_rankings(players, rosters, league["roster_positions"], profiles, current, *history.values())
+    if not current and not any(history.values()) and not profiles:
+        raise ValueError("No scoring or draft history available.")
     st.caption(
         f"{season}: {len(current)} weeks with results · {sum(bool(year) for year in history.values())} "
         "prior seasons available · Checks for final scores every minute."
     )
-    return result
+    return DynastyData(season, current, history, profiles, remaining)
+
+
+def load_dynasty_rankings(league, rosters, players, data=None):
+    """Value the entire league before any page filters players."""
+    data = data or load_dynasty_data(league)
+    with st.spinner("Comparing player production and NFL draft capital..."):
+        return dynasty_rankings(
+            players, rosters, league["roster_positions"], data.profiles, data.current, *data.history.values()
+        )
+
+
+def load_insights(league, rosters, players):
+    """Dynasty values plus multi-season outlooks, discounted by the same waiver replacement levels."""
+    data = load_dynasty_data(league)
+    rankings, _, aging = load_dynasty_rankings(league, rosters, players, data)
+    keep = {pos: 1 - model["discount"] for pos, model in aging.items()}
+    return rankings, Outlook(players, league["roster_positions"], len(rosters), data, keep)

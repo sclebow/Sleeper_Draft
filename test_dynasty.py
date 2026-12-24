@@ -122,7 +122,7 @@ class DynastyTests(unittest.TestCase):
             patch("requests.get") as get,
         ):
             get.return_value.content = b"sleeper_id,draft_ovr,age,draft_year\npick,42,25,2022\n"
-            app = AppTest.from_file("pages/6_Position_Development.py").run()
+            app = AppTest.from_file("app_pages/6_Position_Development.py").run()
             self.assertFalse(app.exception)
             self.assertEqual(app.dataframe[0].value.iloc[0]["Year 2"], 1)
             self.assertNotIn("2026", [call.args[0] for call in scores.call_args_list])
@@ -394,7 +394,7 @@ class DynastyTests(unittest.TestCase):
             patch("requests.get") as get,
         ):
             get.return_value.content = b"sleeper_id,draft_ovr,age,draft_year\na,40,21,2026\n"
-            app = AppTest.from_file("pages/5_Dynasty_Values.py").run()
+            app = AppTest.from_file("app_pages/5_Dynasty_Values.py").run()
             self.assertEqual(app.dataframe[2].value.iloc[0]["Annual weight"], "50%")
             self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "GP"], 2)
             schedule[-1]["status"] = "complete"
@@ -431,8 +431,8 @@ class DynastyTests(unittest.TestCase):
             patch("dynasty_data.get_schedule", return_value=[{"week": 1, "status": "scheduled"}]),
             patch("dynasty_data.historical_seasons", return_value=past),
         ):
-            values = AppTest.from_file("pages/5_Dynasty_Values.py").run().dataframe[0].value.set_index("Player")
-            app = AppTest.from_file("pages/7_Dynasty_Free_Agent_Adds.py").run()
+            values = AppTest.from_file("app_pages/5_Dynasty_Values.py").run().dataframe[0].value.set_index("Player")
+            app = AppTest.from_file("app_pages/7_Dynasty_Free_Agent_Adds.py").run()
             self.assertFalse(app.exception)
             self.assertEqual([item.value for item in app.subheader], [
                 "WR", "Flex (RB/WR/TE)", "Superflex (QB/RB/WR/TE)", "LB", "IDP Flex (DL/LB/DB)", "K",
@@ -480,7 +480,7 @@ class DynastyTests(unittest.TestCase):
             patch("requests.get") as get,
         ):
             get.return_value.content = b"sleeper_id,draft_ovr,age,draft_year\nrookie,40,21,2026\n"
-            app = AppTest.from_file("pages/5_Dynasty_Values.py").run()
+            app = AppTest.from_file("app_pages/5_Dynasty_Values.py").run()
             self.assertFalse(app.exception)
             latest.assert_called_once_with("2026", 1, league["scoring_settings"])
             self.assertEqual([call.args[:2] for call in scores.call_args_list],
