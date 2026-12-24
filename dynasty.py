@@ -10,7 +10,14 @@ from top_scorers import eligible_positions, roster_player_ids, starting_slots
 
 # Modeling assumptions, not historical retirement ages or trade prices.
 HALF_VALUE_AGE = {"QB": 34, "RB": 28, "WR": 31, "TE": 32, "K": 36}
-DRAFT_GAMES = 6
+DRAFT_GAMES = 3  # In full-weight current-season games.
+TIER_MINIMUMS = {
+    "1 - Elite": 80,
+    "2 - Core": 60,
+    "3 - Solid": 40,
+    "4 - Depth": 20,
+    "5 - Fringe": 0,
+}
 
 
 def draft_profiles(content):
@@ -29,30 +36,77 @@ def draft_profiles(content):
     }
 
 
-def dynasty_rankings(players, rosters, slots, profiles, current, previous):
+def fit_retention(seasons, positions):
+    """Backtest annual retention against each player's next appearance, oldest season first."""
+    samples = defaultdict(list)
+    previous, older = {}, {}
+    for season in seasons:
+        running = {}
+        for week in season:
+            for pid, score in week.items():
+                if pid not in positions:
+                    continue
+                points, games = running.get(pid, (0, 0))
+                if games and (pid in previous or pid in older):
+                    # Every candidate, including current-season-only, predicts the same games.
+                    samples[positions[pid]].append((
+                        points, games, *previous.get(pid, (0, 0)), *older.get(pid, (0, 0)), score
+                    ))
+                running[pid] = points + score, games + 1
+        older, previous = previous, running
+
+    trends = {}
+    for position in sorted(set(positions.values())):
+        rows = samples[position]
+        if not rows:
+            trends[position] = (1.0, 0)
+            continue
+        points, games, last, last_gp, prior, prior_gp, actual = pd.DataFrame(rows).to_numpy().T
+
+        def error(rate):
+            weighted = points + rate * last + rate**2 * prior
+            count = games + rate * last_gp + rate**2 * prior_gp
+            return round(abs(weighted / count - actual).mean(), 10)
+
+        # Retain more history on a tie, including when all scores are identical.
+        rates = (percent / 100 for percent in range(100, -1, -1))
+        trends[position] = (min(rates, key=error), len(rows))
+    return trends
+
+
+def dynasty_rankings(players, rosters, slots, profiles, current, previous, older):
     """Rank before filtering, so selecting a roster never changes the valuation pool."""
     if not rosters:
         raise ValueError("No league rosters returned. Cannot determine fantasy ownership.")
     owners = {pid: roster["roster_id"] for roster in rosters for pid in roster_player_ids(roster)}
     eligible = {pos for slot in starting_slots(slots) for pos in eligible_positions(slot)}
+    pool = {}
+    positions = {}
+    for pid, player in players.items():
+        primary = next((pos for pos in player["positions"] if pos in eligible), None)
+        if not primary and pid not in owners:
+            continue
+        position = primary or (player["positions"] or ["Unknown"])[0]
+        # Include former players in training even when no longer in the dynasty pool.
+        positions[pid] = position
+        if pid in owners or player.get("active") is not False or player["team"]:
+            pool[pid] = position
+
+    trends = fit_retention((older, previous, current), positions)
     points, weighted_games, appearances = Counter(), Counter(), Counter()
-    for history, weight in ((current, 2), (previous, 1)):
+    for lag, history in enumerate((current, previous, older)):
         for week in history:
             for pid, score in week.items():
+                if pid not in pool:
+                    continue
+                rate, _ = trends[pool[pid]]
+                weight = rate**lag
                 appearances[pid] += 1
                 weighted_games[pid] += weight
                 points[pid] += weight * score
 
-    pool = {}
     by_position = defaultdict(list)
-    for pid, player in players.items():
-        if pid not in owners and player.get("active") is False and not player["team"]:
-            continue
-        positions = [pos for pos in player["positions"] if pos in eligible]
-        if not positions and pid not in owners:
-            continue
-        position = (positions or player["positions"] or ["Unknown"])[0]
-        pool[pid] = position
+    for pid, position in pool.items():
         if points[pid] > 0:
             by_position[position].append(pid)
 
@@ -68,20 +122,21 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous):
         pick, profile_age = profiles.get(pid, (None, None))
         age = player.get("age") or profile_age
         benchmark = benchmarks.get(position)
-        # Draft capital starts as six games of evidence. Actual production takes
-        # over with experience, including games in which a player scored zero.
+        # Draft capital gives way to actual production, including zero-point games.
         capital = 64 / (63 + pick) if pick else 0
         production = max(0, points[pid]) / benchmark if benchmark else 0
         games = weighted_games[pid]
         value = (production + DRAFT_GAMES * capital) / (games + DRAFT_GAMES)
         if age and position != "DEF":
             value /= 1 + 2 ** ((age - HALF_VALUE_AGE.get(position, 31)) / 3)
+        score = round(100 * value, 2)
         rows.append({
             "Player": player["name"],
             "Pos": "/".join(player["positions"]),
             "NFL Team": player["team"] or "No NFL team",
             "Roster": owners.get(pid),
-            "Dynasty value": round(100 * value, 2),
+            "Dynasty value": score,
+            "Tier": next(label for label, minimum in TIER_MINIMUMS.items() if score >= minimum),
             "Age": age,
             "NFL pick": pick,
             "GP": appearances[pid],
@@ -92,4 +147,4 @@ def dynasty_rankings(players, rosters, slots, profiles, current, previous):
     rankings = pd.DataFrame(rows).convert_dtypes()
     rankings = rankings.sort_values(["Dynasty value", "Player"], ascending=[False, True])
     rankings.insert(0, "Rank", rankings["Dynasty value"].rank(method="min", ascending=False).astype(int))
-    return rankings
+    return rankings, trends

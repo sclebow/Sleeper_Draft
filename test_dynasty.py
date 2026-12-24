@@ -3,10 +3,23 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from dynasty import draft_profiles, dynasty_rankings
+from dynasty import draft_profiles, dynasty_rankings, fit_retention
 
 
 class DynastyTests(unittest.TestCase):
+    def test_tiers_use_displayed_values_and_keep_tied_players_together(self):
+        players = {
+            pid: {"name": pid, "positions": ["QB"], "team": "TEN"}
+            for pid in ("elite", "tied", "core", "solid", "depth", "fringe")
+        }
+        # With one team and 12 games, the top scorer earns 12 / (12 + 3) = 80.
+        week = {"elite": 20, "tied": 20, "core": 15, "solid": 10, "depth": 5, "fringe": 0}
+        rankings, _ = dynasty_rankings(players, [{"roster_id": 1}], ["QB"], {}, [week] * 12, [], [])
+        self.assertEqual(rankings["Dynasty value"].tolist(), [80, 80, 60, 40, 20, 0])
+        self.assertEqual(rankings["Tier"].tolist(), [
+            "1 - Elite", "1 - Elite", "2 - Core", "3 - Solid", "4 - Depth", "5 - Fringe",
+        ])
+
     def test_profiles_use_overall_pick_and_skip_ambiguous_ids(self):
         profiles = draft_profiles(
             b"sleeper_id,draft_pick,draft_ovr,age\n"
@@ -19,20 +32,73 @@ class DynastyTests(unittest.TestCase):
             pid: {"name": pid, "positions": ["WR"], "team": "TEN", "age": 32 if pid == "older" else 23}
             for pid in ("young", "older", "declining", "early", "late")
         }
-        current = [{"young": 20, "older": 20, "declining": 0}]
+        current = [{"young": 20, "older": 20, "declining": 0}] * 2
         previous = [{"young": 0, "older": 0, "declining": 20}]
         profiles = {"early": (5, 23), "late": (105, 23)}
-        rankings = dynasty_rankings(
-            players, [{"roster_id": 1}], ["FLEX", "SUPER_FLEX"], profiles, current, previous
-        ).set_index("Player")
+        rankings, _ = dynasty_rankings(
+            players, [{"roster_id": 1}], ["FLEX", "SUPER_FLEX"], profiles, current, previous, []
+        )
+        rankings = rankings.set_index("Player")
         self.assertEqual(len(rankings), 5)
-        self.assertEqual(rankings.loc["young", "Weighted Pts/G"], 13.33)
-        self.assertEqual(rankings.loc["young", "GP"], 2)
+        self.assertEqual(rankings.loc["young", "Weighted Pts/G"], 20)
+        self.assertEqual(rankings.loc["young", "GP"], 3)
         values = rankings["Dynasty value"]
         self.assertGreater(values["young"], values["older"])
         self.assertGreater(values["young"], values["declining"])
         self.assertGreater(values["early"], values["late"])
         self.assertGreater(values["late"], 0)
+
+    def test_learns_position_specific_decay_and_applies_it_across_seasons(self):
+        players = {
+            pid: {"name": pid, "positions": [pos], "team": "LV"}
+            for pid, pos in [("qb", "QB"), ("rb", "RB"), ("wr", "WR")]
+        }
+        older = [{"qb": 10, "rb": 20, "wr": 10}]
+        previous = [{"qb": 20, "rb": 20}]
+        current = [{"qb": 5, "rb": 0, "wr": 20}, {}, {"qb": 10, "rb": 0}]
+        rankings, trends = dynasty_rankings(
+            players, [{"roster_id": 1}], ["SUPER_FLEX"], {}, current, previous, older
+        )
+        # (5 + .5 * 20 + .25 * 10) / (1 + .5 + .25) predicts the second QB game exactly.
+        self.assertEqual(trends, {"QB": (0.5, 1), "RB": (0, 1), "WR": (1, 0)})
+        table = rankings.set_index("Player")
+        self.assertEqual(table["Weighted Pts/G"].to_dict(), {"qb": 10, "rb": 0, "wr": 15})
+        self.assertEqual(table.loc["qb", "GP"], 4)
+
+    def test_prior_seasons_train_before_week_one_and_new_games_can_change_the_fit(self):
+        older, previous = [{"qb": 20}], [{"qb": 5}, {"qb": 10}]
+        before = fit_retention([older, previous, []], {"qb": "QB"})
+        after = fit_retention([older, previous, [{"qb": 0}, {"qb": 0}]], {"qb": "QB"})
+        self.assertEqual(before["QB"], (0.5, 1))
+        self.assertEqual(after["QB"], (0, 2))
+
+    def test_live_results_refit_only_after_each_game_is_final(self):
+        league = {"season": "2026", "roster_positions": ["QB"], "scoring_settings": {"pass_td": 4}}
+        players = {pid: {"name": pid, "team": team, "positions": ["QB"]}
+                   for pid, team in [("a", "TEN"), ("b", "NYJ")]}
+        schedule = [
+            {"week": 1, "status": "complete", "home": "TEN", "away": "LV"},
+            {"week": 2, "status": "complete", "home": "TEN", "away": "KC"},
+            {"week": 2, "status": "in_progress", "home": "NYJ", "away": "BUF"},
+        ]
+        recent = {"a": ("KC", 10), "b": ("BUF", 0)}
+        weeks = {"2024": {"a": 10}, "2025": {"a": 20, "b": 20}, "2026": {"a": 5, "b": 0}}
+        with (
+            patch("season_data.get_league", return_value=(league, [{"roster_id": 1}], [])),
+            patch("season_data.get_players", return_value=players),
+            patch("season_data.get_schedule", side_effect=lambda year: schedule if year == "2026" else schedule[:1]),
+            patch("season_data.get_week_points", side_effect=lambda year, week, settings: weeks[year]),
+            patch("season_data.get_recent_matchup_points", return_value=recent),
+            patch("requests.get") as get,
+        ):
+            get.return_value.content = b"sleeper_id,draft_ovr,age\na,40,21\n"
+            app = AppTest.from_file("pages/5_Dynasty_Values.py").run()
+            self.assertEqual(app.dataframe[1].value.iloc[0]["2025"], "50%")
+            self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "GP"], 2)
+            schedule[-1]["status"] = "complete"
+            app.run()
+            self.assertEqual(app.dataframe[1].value.iloc[0]["2025"], "0%")
+            self.assertEqual(app.dataframe[0].value.set_index("Player").loc["b", "GP"], 3)
 
     def test_filters_intersect_without_changing_global_ranks(self):
         players = {
@@ -45,23 +111,33 @@ class DynastyTests(unittest.TestCase):
         ]
         users = [{"user_id": "a", "display_name": "Coach", "metadata": {"team_name": "Wolves"}}]
         league = {"season": "2026", "roster_positions": ["IDP_FLEX"], "scoring_settings": {"tkl": 2}}
-        schedule = [{"week": 1, "status": "complete"}, {"week": 2, "status": "in_progress"}]
+        schedule = [
+            {"week": 1, "status": "complete", "home": "TEN", "away": "LV"},
+            {"week": 2, "status": "in_progress", "home": "LV", "away": "TEN"},
+        ]
+        recent = {"starter": ("LV", 15), "free": ("TEN", 10)}
         with (
             patch("season_data.get_league", return_value=(league, rosters, users)),
             patch("season_data.get_players", return_value=players),
             patch("season_data.get_schedule", return_value=schedule),
+            patch("season_data.get_recent_matchup_points", return_value=recent) as latest,
             patch("season_data.get_week_points", return_value={"starter": 15, "free": 10}) as scores,
             patch("requests.get") as get,
         ):
             get.return_value.content = b"sleeper_id,draft_ovr,age\nrookie,40,21\n"
             app = AppTest.from_file("pages/5_Dynasty_Values.py").run()
             self.assertFalse(app.exception)
-            self.assertEqual([call.args[:2] for call in scores.call_args_list], [("2026", 1), ("2025", 1)])
+            latest.assert_called_once_with("2026", 1, league["scoring_settings"])
+            self.assertEqual([call.args[:2] for call in scores.call_args_list], [("2025", 1), ("2024", 1)])
             table = app.dataframe[0].value.set_index("Player")
             self.assertEqual(len(table), 4)
             self.assertEqual(table.loc["rookie", "Fantasy Team"], "Wolves (Coach)")
             self.assertEqual(table.loc["injured", "Fantasy Team"], "Roster 2")
             app.selectbox[1].select("LV").run()
+            self.assertCountEqual(app.dataframe[0].value["Player"], ["free", "rookie"])
+            app.multiselect[0].select(table.loc["free", "Tier"]).run()
+            self.assertEqual(app.dataframe[0].value["Player"].tolist(), ["free"])
+            app.multiselect[0].select(table.loc["rookie", "Tier"]).run()
             self.assertCountEqual(app.dataframe[0].value["Player"], ["free", "rookie"])
             app.selectbox[2].select("Free agents").run()
             self.assertEqual(app.dataframe[0].value["Player"].tolist(), ["free"])

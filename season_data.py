@@ -102,6 +102,15 @@ def projection_week(league):
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
 def get_matchup_points(season, week, scoring_settings):
+    return fetch_matchup_points(season, week, scoring_settings)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_recent_matchup_points(season, week, scoring_settings):
+    return fetch_matchup_points(season, week, scoring_settings)
+
+
+def fetch_matchup_points(season, week, scoring_settings):
     # Unlike the v1 stat map, these rows identify the actual opponent at game time.
     response = requests.get(
         f"{SLEEPER}/stats/nfl/{season}/{week}",
